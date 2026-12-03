@@ -108,13 +108,13 @@
   const SKILLS = {
     listen: { name: '听声辨点', role: 'gaojin', kind: 'active', layer: 2, power: 3, desc: '获知指定对手一张底牌的点数(不知花色),对方会收到含技能名的提示' },
     swap: { name: '瞬间换牌', role: 'gaojin', kind: 'active', layer: 4, power: 4, desc: '自己一张底牌与指定对手一张底牌精准交换,双方立刻看到新牌;涉及牌位本阶段锁定' },
-    warning: { name: '千术预警', role: 'gaojin', kind: 'defense', power: 2, desc: '预置防御:本阶段指向自己的技能发动时获知发动者+技能名,效果照常生效' },
+    warning: { name: '千术预警', role: 'gaojin', kind: 'defense', power: 2, desc: '防御·每手1次(预置即算使用):本阶段指向自己的技能发动时获知发动者+技能名,效果照常生效' },
     peek: { name: '透视眼', role: 'axing', kind: 'active', layer: 2, power: 3, desc: '查看下一张公共牌的完整牌面,仅自己可见' },
     forge: { name: '搓牌变牌', role: 'axing', kind: 'active', layer: 3, power: 4, desc: '把自己一张底牌改为任意点数(花色不变),带责任标记;摊牌与已亮牌重复则判负' },
-    mindshield: { name: '意念对抗', role: 'axing', kind: 'defense', power: 2, desc: '预置防御:抵消本阶段第一个指向自己的操控技能,发动者立刻收到失败通知;不挡侦查' },
+    mindshield: { name: '意念对抗', role: 'axing', kind: 'defense', power: 2, desc: '防御·每手1次(预置即算使用):抵消本阶段第一个指向自己的操控技能,发动者立刻收到失败通知;不挡侦查' },
     redraw: { name: '飞牌换底', role: 'xiaodao', kind: 'active', layer: 1, power: 3, desc: '自己一张底牌回牌堆洗入,抽牌堆顶1张为新底牌(随机)' },
     shuffle: { name: '控牌洗牌', role: 'xiaodao', kind: 'active', layer: 1, power: 3, desc: '牌堆顶3张随机重排,自己也不知新顺序' },
-    counter: { name: '暗中反制', role: 'xiaodao', kind: 'defense', power: 3, desc: '预置防御:秘密抵消第一个指向自己的操控技能并给发动者假成功反馈,本下注轮结束时揭晓' }
+    counter: { name: '暗中反制', role: 'xiaodao', kind: 'defense', power: 3, desc: '防御·每手1次(预置即算使用):秘密抵消第一个指向自己的操控技能并给发动者假成功反馈,本下注轮结束时揭晓' }
   };
   const STREET_NAMES = ['翻前', '翻牌', '转牌', '河牌'];
 
@@ -151,7 +151,7 @@
       this.players.push({
         id: p.id, name: p.name, role: p.role, chips: p.chips != null ? p.chips : 1000,
         hole: [], streetBet: 0, totalInvested: 0, folded: true, allin: false, acted: false,
-        skillsUsed: {}, defensePreset: null, intel: [], knownExtra: [],
+        skillsUsed: {}, defensePreset: null, defenseUsed: null, defenseFired: false, intel: [], knownExtra: [],
         accuseUsed: false, evidence: null, fakeHole: null, isAI: !!p.isAI
       });
       return this;
@@ -177,7 +177,7 @@
       for (const p of this.players) {
         p.hole = []; p.streetBet = 0; p.totalInvested = 0;
         p.folded = p.chips <= 0; p.allin = false; p.acted = false;
-        p.skillsUsed = {}; p.defensePreset = null; p.intel = [];
+        p.skillsUsed = {}; p.defensePreset = null; p.defenseUsed = null; p.defenseFired = false; p.intel = [];
         p.knownExtra = []; p.accuseUsed = false; p.evidence = null; p.fakeHole = null;
       }
       // 发底牌2轮
@@ -239,14 +239,26 @@
       if (this.phase !== 'defense' || !this.awaiting.has(id)) return false;
       const p = this.player(id);
       const defKey = ROLES[p.role].skills.find(s => SKILLS[s].kind === 'defense');
-      this.defenseSub[id] = (use && defKey && !p.skillsUsed[defKey]) ? defKey : null;
+      let preset = null;
+      if (use && defKey) {
+        if (p.defenseUsed) {
+          // 防御与其它技能一样每手只能用一次: 预置过即拒绝再次预置, 并私下提示本人
+          this.log('⛔ 防御技能「' + SKILLS[defKey].name + '」每手只能预置一次,你本手已经预置过,不能再次预置', id);
+        } else {
+          // 预置即视为本手已使用该防御技能(无论本阶段是否被触发), 后续街道不能再预置
+          preset = defKey;
+          p.defenseUsed = defKey;
+          p.skillsUsed[defKey] = true;
+        }
+      }
+      this.defenseSub[id] = preset;
       this.awaiting.delete(id);
       if (this.awaiting.size === 0) { this._applyDefenses(); this._beginSkillSubmit(); }
       this._pump();
       return true;
     }
     _applyDefenses() {
-      for (const p of this.players) p.defensePreset = this.defenseSub[p.id] || null;
+      for (const p of this.players) { p.defensePreset = this.defenseSub[p.id] || null; p.defenseFired = false; }
     }
     submitSkill(id, skill) {
       if (this.phase !== 'skill' || !this.awaiting.has(id)) return false;
@@ -301,9 +313,8 @@
         if (it.kind === 'listen' && it.targetId === pid && it.slot === slot) it.stale = true;
     }
     _triggerWarning(target, attackerId, skillKey) {
-      // 千术预警: 只查目标本人预置 (防御自保铁律)
-      if (target.defensePreset === 'warning' && !target.skillsUsed['warning']) {
-        target.skillsUsed['warning'] = true;
+      // 千术预警: 只查目标本人预置 (防御自保铁律); 预置当街内每次被指向都会报警
+      if (target.defensePreset === 'warning') {
         target.intel.push({ kind: 'warning', fromId: attackerId, skill: skillKey, street: this.street, stale: false });
         this.log('⚠ 千术预警: ' + this.player(attackerId).name + ' 对你使用了「' + SKILLS[skillKey].name + '」(效果照常生效)', target.id);
       }
@@ -376,14 +387,14 @@
       }
       // L4: 只查目标本人的防御预置 (自保铁律)
       const def = t.defensePreset;
-      if (def === 'mindshield' && !t.skillsUsed['mindshield']) {
-        t.skillsUsed['mindshield'] = true; p.skillsUsed['swap'] = true;
+      if (def === 'mindshield' && !t.defenseFired) {
+        t.defenseFired = true; p.skillsUsed['swap'] = true;
         this.log('你的「瞬间换牌」被 ' + t.name + ' 的「意念对抗」抵消了!', pid);
         this.log('你用「意念对抗」抵消了 ' + p.name + ' 的「瞬间换牌」', t.id);
         return;
       }
-      if (def === 'counter' && !t.skillsUsed['counter']) {
-        t.skillsUsed['counter'] = true; p.skillsUsed['swap'] = true;
+      if (def === 'counter' && !t.defenseFired) {
+        t.defenseFired = true; p.skillsUsed['swap'] = true;
         // 假反馈: 攻击者感知牌面按"成功"显示, 真实牌面不动
         const fake = p.hole.map(c => ({ uid: c.uid, rank: c.rank, suit: c.suit, id: c.id }));
         fake[mySlot] = { uid: t.hole[tSlot].uid, rank: t.hole[tSlot].rank, suit: t.hole[tSlot].suit, id: t.hole[tSlot].id };
@@ -729,7 +740,8 @@
             key: k, name: SKILLS[k].name, kind: SKILLS[k].kind, desc: SKILLS[k].desc,
             used: !!me.skillsUsed[k]
           })),
-          defensePreset: me.defensePreset
+          defensePreset: me.defensePreset,
+          defenseUsed: me.defenseUsed
         };
       }
       return view;

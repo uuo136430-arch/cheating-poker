@@ -22,7 +22,9 @@
   var guestPlayerId = null;
   var lastView = null;
   var driveTimer = null;
-  var animState = { hand: 0, board: 0 };
+  var threeOK = false;             // THREE 初始化成功(对局 3D 可用)
+  var fxState = { hand: -1, logCount: 0 }; // 技能特效: 已消费的过滤日志位置
+  var wrapHome = null;             // #casinoWrap 在大厅里的原始位置(离桌时还原)
 
   function myName() { return ($('nickname').value || '玩家').trim() || '玩家'; }
   function tableById(id) { return TABLES.find(function (t) { return t.id === id; }); }
@@ -151,60 +153,12 @@
     if (acted) afterEngineChange(); else { renderGame(); if (mode === 'host') broadcastViews(); }
   }
 
-  /* ================= AI 策略(简单) ================= */
+  /* ================= AI 策略 (实现在 js/ai.js, 按角色×街道, 有模拟统计验证) ================= */
   function ri(n) { return Math.floor(Math.random() * n); }
-  function aiDefense(e, id) {
-    var p = e.player(id);
-    var def = E.ROLES[p.role].skills.find(function (s) { return E.SKILLS[s].kind === 'defense'; });
-    return !!(def && !p.skillsUsed[def] && Math.random() < 0.55);
-  }
-  function aiSkill(e, id) {
-    var p = e.player(id);
-    var opps = e.activePlayers().filter(function (x) { return x.id !== id; });
-    if (!opps.length) return null;
-    if (p.role === 'gaojin') {
-      if (!p.skillsUsed.listen && Math.random() < 0.6) return { type: 'listen', targetId: opps[ri(opps.length)].id, slot: ri(2) };
-      if (!p.skillsUsed.swap && Math.random() < 0.45) return { type: 'swap', mySlot: ri(2), targetId: opps[ri(opps.length)].id, targetSlot: ri(2) };
-    } else if (p.role === 'axing') {
-      if (!p.skillsUsed.peek && Math.random() < 0.55) return { type: 'peek' };
-      if (!p.skillsUsed.forge && Math.random() < 0.6) {
-        var s = p.hole[0].rank <= p.hole[1].rank ? 0 : 1, o = 1 - s;
-        if (p.hole[s].rank <= 10) return { type: 'forge', slot: s, newRank: p.hole[s].suit !== p.hole[o].suit ? p.hole[o].rank : 14 };
-      }
-    } else if (p.role === 'xiaodao') {
-      if (!p.skillsUsed.shuffle && Math.random() < 0.4) return { type: 'shuffle' };
-      if (!p.skillsUsed.redraw && Math.random() < 0.6) {
-        var s2 = p.hole[0].rank <= p.hole[1].rank ? 0 : 1;
-        if (p.hole[s2].rank <= 6) return { type: 'redraw', slot: s2 };
-      }
-    }
-    return null;
-  }
-  function estimateStrength(e, p) {
-    if (!e.board.length) {
-      var r1 = p.hole[0].rank, r2 = p.hole[1].rank;
-      var s = (Math.max(r1, r2) / 14) * 0.35 + (Math.min(r1, r2) / 14) * 0.15;
-      if (r1 === r2) s += 0.35;
-      if (p.hole[0].suit === p.hole[1].suit) s += 0.05;
-      return Math.min(1, s);
-    }
-    var sc = E.evaluate7([...p.hole, ...e.board]);
-    return [0.28, 0.45, 0.56, 0.66, 0.73, 0.8, 0.88, 0.94, 0.99][sc[0]];
-  }
-  function aiBet(e, id) {
-    var p = e.player(id);
-    if (p.evidence && !p.accuseUsed && Math.random() < 0.7) return { type: 'accuse' };
-    var call = e.callAmount(id), str = estimateStrength(e, p);
-    var maxTo = p.streetBet + p.chips;
-    if (call === 0) {
-      if (str > 0.72 && Math.random() < 0.4 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(3), maxTo) };
-      return { type: 'check' };
-    }
-    var potOdds = call / (e.potTotal() + call);
-    if (str < potOdds * 0.8 && call > p.chips * 0.25) return { type: 'fold' };
-    if (str > 0.85 && Math.random() < 0.3 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(2), maxTo) };
-    return { type: 'call' };
-  }
+  var AI = window.PokerAI;
+  function aiDefense(e, id) { return AI ? AI.aiDefense(E, e, id, Math.random) : false; }
+  function aiSkill(e, id) { return AI ? AI.aiSkill(E, e, id, Math.random) : null; }
+  function aiBet(e, id) { return AI ? AI.aiBet(E, e, id, Math.random) : { type: 'check' }; }
 
   /* ================= 联机: 房主 ================= */
   function createRoom(table) {
@@ -344,6 +298,16 @@
   function enterTableView() {
     $('lobbyView').classList.add('hidden');
     $('tableView').classList.remove('hidden');
+    // 把 3D 画布搬进牌桌区: 对局全程 3D 牌桌, DOM 只做 HUD
+    if (threeOK) {
+      var wrap = $('casinoWrap');
+      if (!wrapHome) wrapHome = { parent: wrap.parentNode, next: wrap.nextSibling };
+      $('tableView').insertBefore(wrap, $('felt'));
+      wrap.classList.add('inTable');
+      $('tableView').classList.add('mode3d');
+      fxState = { hand: -1, logCount: 0 };
+      if (window.Casino3D && Casino3D.resize) setTimeout(function () { Casino3D.resize(); }, 30);
+    }
     $('tableInfo').textContent = myTable.name + ' · 盲注 ' + myTable.sb + '/' + myTable.bb + ' · 荷官 ' + myTable.dealer.name;
     $('dealerBar').innerHTML = '<span class="dealerFace" style="background:' + myTable.dealer.dressCss + '"></span><b>荷官 ' + myTable.dealer.name + '</b> <span class="small">发牌中 · 中立裁判</span>';
     $('hostControls').classList.toggle('hidden', mode === 'guest');
@@ -363,6 +327,14 @@
     S = null; mode = 'solo'; myTable = null; hostOccupants = {}; guestLobby = null;
     $('connStatus').textContent = '单人模式';
     $('roomCodeBox').classList.add('hidden');
+    // 3D 画布搬回大厅
+    if (wrapHome) {
+      var wrap = $('casinoWrap');
+      wrap.classList.remove('inTable');
+      wrapHome.parent.insertBefore(wrap, wrapHome.next);
+      $('tableView').classList.remove('mode3d');
+      if (window.Casino3D && Casino3D.resize) setTimeout(function () { Casino3D.resize(); }, 30);
+    }
     $('tableView').classList.add('hidden');
     $('lobbyView').classList.remove('hidden');
     if (window.Casino3D) Casino3D.setLobbyView();
@@ -389,10 +361,10 @@
     }
     lastView = view;
     var myId = mode === 'guest' ? guestPlayerId : (S ? S.humanId : null);
-    // 发牌动画触发
-    if (view.handIndex !== animState.hand || view.board.length > animState.board) {
-      if (window.Casino3D && myTable) Casino3D.dealAnim(myTable.id);
-      animState = { hand: view.handIndex, board: view.board.length };
+    // 3D 牌桌同步 + 技能特效(特效只由「我能看到的过滤日志」驱动, 不泄露隐藏信息)
+    if (threeOK && window.Casino3D && Casino3D.syncTable) {
+      try { Casino3D.syncTable(view, myId); } catch (err) {}
+      driveFxFromLogs(view, myId);
     }
     $('streetInfo').textContent = '第 ' + view.handIndex + ' 手 · ' + view.streetName + ' · 阶段: ' + ({ defense: '防御预置', skill: '技能提交', betting: '下注', complete: '本手结束', idle: '等待开始' }[view.phase] || view.phase);
     $('potInfo').textContent = '底池 ' + view.pot;
@@ -426,6 +398,31 @@
     $('logList').scrollTop = $('logList').scrollHeight;
     renderPhasePanel(view, myId);
   }
+  /* 技能 3D 特效: 只读本玩家过滤后的日志(view.logs 已按接收者过滤),
+     暗反制的假换牌日志只出现在被骗者自己的日志里, 因此假动画也只在他屏幕上播。 */
+  function driveFxFromLogs(view, myId) {
+    if (!myTable || !window.Casino3D) return;
+    if (view.handIndex !== fxState.hand) fxState = { hand: view.handIndex, logCount: 0 };
+    var slotOf = {};
+    view.players.forEach(function (p, i) { slotOf[p.name] = i; });
+    var mySlot = view.players.findIndex(function (p) { return p.id === myId; });
+    var tid = myTable.id, m;
+    var fresh = view.logs.slice(fxState.logCount);
+    fxState.logCount = view.logs.length;
+    fresh.forEach(function (line) {
+      try {
+        if (line.includes('控牌洗牌')) Casino3D.fxShuffle(tid);
+        else if ((m = line.match(/你用「瞬间换牌」与 (.+?) 交换/))) Casino3D.fxSwap(tid, mySlot, slotOf[m[1]]);
+        else if ((m = line.match(/(.+?) 用「瞬间换牌」与你交换/))) Casino3D.fxSwap(tid, mySlot, slotOf[m[1]]);
+        else if ((m = line.match(/你用「听声辨点」得知: (.+?) 的一张底牌/))) Casino3D.fxHighlight(tid, 'hole', slotOf[m[1]], 0);
+        else if (line.includes('对你使用了「听声辨点」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
+        else if (line.includes('你用「透视眼」看到下一张公共牌')) Casino3D.fxHighlight(tid, view.board.length < 5 ? 'board' : 'deck', 0, view.board.length);
+        else if (line.includes('你用「搓牌变牌」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
+        else if (line.includes('你使用了「飞牌换底」')) Casino3D.fxRedraw(tid, mySlot);
+      } catch (err) {}
+    });
+  }
+
   function renderIntel(view) {
     var names = {};
     view.players.forEach(function (p) { names[p.id] = p.name; });
@@ -447,9 +444,9 @@
     if (view.phase === 'defense') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>防御预置</h4><p class="small">已提交,等待其他玩家…</p>'; return; }
       var def = me.skills.find(function (s) { return s.kind === 'defense'; });
-      panel.innerHTML = '<h4>① 防御预置(秘密)</h4>' + (def && !def.used
-        ? '<p>' + def.name + ': ' + def.desc + '</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>'
-        : '<p class="small">本手防御技能已用或无防御技能</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>');
+      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' + (def && !def.used
+        ? '<p>' + def.name + ': ' + def.desc + '</p><p class="small">注意: 防御和其它技能一样每手限用 1 次——这一街预置了,后面几街就不能再预置(哪怕没被触发)。</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>'
+        : '<p class="small">本手防御技能已预置过(每手 1 次),后续街道不能再预置</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>');
       var y = $('btnDefYes'); if (y) y.onclick = function () { myAction('defense', true); };
       $('btnDefNo').onclick = function () { myAction('defense', false); };
       return;
@@ -460,8 +457,8 @@
       var opps = view.players.filter(function (p) { return p.id !== myId && !p.folded; });
       var html = '<h4>② 技能提交(秘密,同时提交后分层结算)</h4><div class="skillBtns">';
       actives.forEach(function (s) {
-        if (s.used) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">本手已使用</span></div>'; return; }
-        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
+        if (s.used) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">本手已使用(每手 1 次)</span></div>'; return; }
+        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
       });
       html += '<button id="btnSkillPass">本阶段不使用技能</button></div>';
       panel.innerHTML = html;
@@ -546,7 +543,10 @@
     if (!window.Casino3D) { $('casinoFallback').classList.remove('hidden'); return; }
     try {
       Casino3D.init($('casinoCanvas'), TABLES, { onTablePick: function (tid) { var t = tableById(tid); if (t && mode !== 'guest') openSit(t, 'solo'); } });
+      threeOK = !!(window.Casino3D.ready && Casino3D.ready());
+      if (!threeOK) $('casinoFallback').classList.remove('hidden');
     } catch (err) {
+      threeOK = false;
       $('casinoFallback').classList.remove('hidden');
     }
     document.querySelectorAll('.fbTable').forEach(function (el) { el.onclick = function () { openSit(tableById(el.dataset.table), 'solo'); }; });
