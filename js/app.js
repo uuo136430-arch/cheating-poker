@@ -5,9 +5,9 @@
   var $ = function (id) { return document.getElementById(id); };
 
   var TABLES = [
-    { id: 't2', name: '双人桌', seats: 2, sb: 10, bb: 20, dealer: { name: '小雅', dress: 0xd6336c, dressCss: '#d6336c', hair: 0x2b1a12, hairStyle: 0 } },
-    { id: 't3', name: '3 人桌', seats: 3, sb: 20, bb: 40, dealer: { name: '安娜', dress: 0x1f6fb2, dressCss: '#1f6fb2', hair: 0xd9a441, hairStyle: 1 } },
-    { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x8a6d1d, dressCss: '#8a6d1d', hair: 0x14100c, hairStyle: 2 } }
+    { id: 't2', name: '双人桌', seats: 2, sb: 10, bb: 20, dealer: { name: '小雅', dress: 0x7e1f33, dressCss: '#7e1f33', hair: 0x2b1a12, hairStyle: 0 } },
+    { id: 't3', name: '3 人桌', seats: 3, sb: 20, bb: 40, dealer: { name: '安娜', dress: 0x1e4f9c, dressCss: '#1e4f9c', hair: 0xd9a441, hairStyle: 1 } },
+    { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x23202b, dressCss: '#2a2438', hair: 0x14100c, hairStyle: 2 } }
   ];
   var AI_NAMES = ['阿强', '老K', '小辣椒', '陈先生', '豆豆', '铁手'];
   var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao'];
