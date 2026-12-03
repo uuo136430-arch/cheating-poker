@@ -62,7 +62,21 @@ input[type=text], input[type=number], select { padding: 6px 8px; border-radius: 
 #dealerBar { text-align: center; margin-bottom: 6px; color: #f7f3e2; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
 #dealerBar .dealerFace { display: inline-block; vertical-align: middle; margin-right: 8px; }
 #opponents { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; min-height: 86px; }
-.opp { background: rgba(5,8,10,.48); border: 1px solid rgba(245,215,110,.28); border-radius: 10px; padding: 6px 10px; text-align: center; min-width: 104px; box-shadow: 0 4px 10px rgba(0,0,0,.4); }
+.opp { position: relative; background: rgba(5,8,10,.48); border: 1px solid rgba(245,215,110,.28); border-radius: 10px; padding: 6px 10px; text-align: center; min-width: 104px; box-shadow: 0 4px 10px rgba(0,0,0,.4); }
+
+/* ===== v1.7 表情互动 ===== */
+#emoteBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#emoteBar .emoteTitle { font-weight: 700; color: #f5d76e; font-size: 14px; margin-right: 2px; }
+.emoteBtn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 52px; min-height: 56px; padding: 5px 6px 3px; background: rgba(255,255,255,.05); border: 1px solid rgba(201,162,39,.4); border-radius: 10px; color: #fdf6da; font-size: 11px; cursor: pointer; transition: transform .08s, background .15s, border-color .15s; }
+.emoteBtn canvas { width: 30px; height: 30px; pointer-events: none; }
+.emoteBtn:active, .emoteBtn.pressed { background: rgba(201,162,39,.35); border-color: #f5d76e; transform: scale(.93); }
+.emoteBubble { position: absolute; left: 50%; top: -52px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; background: rgba(12,13,20,.95); border: 2px solid #c9a227; border-radius: 14px; padding: 3px 9px 3px 4px; color: #fdf6da; font-size: 12px; font-weight: 700; white-space: nowrap; z-index: 6; box-shadow: 0 6px 16px rgba(0,0,0,.5); animation: emotePop .22s ease-out; }
+.emoteBubble::after { content: ''; position: absolute; left: 50%; bottom: -8px; transform: translateX(-50%); border: 8px solid transparent; border-top-color: #c9a227; border-bottom: 0; }
+.emoteBubble canvas { width: 34px; height: 34px; }
+#myEmoteFx { position: relative; display: flex; justify-content: center; min-height: 0; }
+#myEmoteFx .emoteBubble { position: relative; left: auto; top: auto; transform: none; margin-bottom: 6px; animation: emoteFloat 2.5s ease-out forwards; }
+@keyframes emotePop { from { opacity: 0; transform: translateX(-50%) scale(.6) translateY(6px); } to { opacity: 1; transform: translateX(-50%) scale(1) translateY(0); } }
+@keyframes emoteFloat { 0% { opacity: 0; transform: translateY(10px) scale(.7); } 12% { opacity: 1; transform: translateY(0) scale(1); } 80% { opacity: 1; } 100% { opacity: 0; transform: translateY(-8px); } }
 .opp.turn { outline: 3px solid #f5d76e; }
 .opp.folded { opacity: .45; }
 .opp .nm { font-weight: 700; color: #fdf6da; }

@@ -37,6 +37,7 @@
         if (msg.type === 'sit') { if (self.handlers.onSit) self.handlers.onSit(key, msg); }
         else if (msg.type === 'action') { if (self.handlers.onAction) self.handlers.onAction(key, msg); }
         else if (msg.type === 'hello') { if (self.handlers.onHello) self.handlers.onHello(key, msg); }
+        else if (msg.type === 'emote') { if (self.handlers.onEmote) self.handlers.onEmote(key, msg); } // v1.7 表情: 轻量互动消息, 不进引擎
       });
       conn.on('close', function () { delete self.conns[key]; if (self.handlers.onLeave) self.handlers.onLeave(key); });
     });
@@ -50,6 +51,9 @@
   NetHost.prototype.sendTo = function (playerId, msg) {
     var key = this.playerConn[playerId], conn = key && this.conns[key];
     if (conn && conn.open) { try { conn.send(msg); } catch (e) {} }
+  };
+  NetHost.prototype.broadcast = function (msg) { // v1.7: 全桌广播 (表情等轻量互动), 发给所有已连接客人
+    for (var k in this.conns) { var c = this.conns[k]; if (c && c.open) { try { c.send(msg); } catch (e) {} } }
   };
   NetHost.prototype.destroy = function () { if (this.peer) { try { this.peer.destroy(); } catch (e) {} } };
 

@@ -341,6 +341,211 @@
     return sp;
   }
 
+  /* ---------------- 表情系统 (v1.7): 自绘简笔表情脸, 不用系统 emoji 字体 ----------------
+   * 每种表情 = 一张 Canvas 脸部贴图 (贴到人物头部的球面面罩上) + 头顶气泡里的同款小脸。
+   * drawFace 是唯一的脸绘制实现, 面罩贴图/气泡/按钮图标共用, 保证三处长相一致。 */
+  var EMOTES = [
+    { id: 'guixiao', name: '鬼笑' }, { id: 'jianxiao', name: '奸笑' },
+    { id: 'shuangxiao', name: '爽笑' }, { id: 'daxiao', name: '大笑' },
+    { id: 'jingkong', name: '惊恐' }, { id: 'fennu', name: '愤怒' },
+    { id: 'liuhan', name: '流汗' }, { id: 'sikao', name: '思考' },
+    { id: 'ku', name: '哭' }, { id: 'tiaoxin', name: '挑衅' }
+  ];
+  var EMOTE_MS = 2500; // 表情持续时长, 到时自动恢复默认脸
+
+  function ellipsePath(g, x, y, rx, ry) { // 用 arc+scale 画椭圆 (兼容无 ellipse 的环境, 如测试桩/老 Safari)
+    g.save(); g.translate(x, y); g.scale(rx, ry);
+    g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.restore();
+  }
+  function drawFace(g, cx, cy, R, id) {
+    var u = R / 100;
+    function X(dx) { return cx + dx * u; }
+    function Y(dy) { return cy + dy * u; }
+    g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2);
+    g.fillStyle = id === 'fennu' ? '#efa58c' : '#f2c49b'; g.fill();
+    g.lineWidth = Math.max(1.5, 2.5 * u); g.strokeStyle = 'rgba(120,72,30,0.55)'; g.stroke();
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    var ink = '#2a1a12';
+    function brow(x, y, len, ang) {
+      g.strokeStyle = ink; g.lineWidth = 7 * u;
+      g.beginPath();
+      g.moveTo(X(x - Math.cos(ang) * len / 2), Y(y - Math.sin(ang) * len / 2));
+      g.lineTo(X(x + Math.cos(ang) * len / 2), Y(y + Math.sin(ang) * len / 2));
+      g.stroke();
+    }
+    function eyeOpen(x, y, rx, ry, pupilR, lookX, lookY) {
+      ellipsePath(g, X(x), Y(y), rx * u, ry * u);
+      g.fillStyle = '#ffffff'; g.fill();
+      g.lineWidth = 3 * u; g.strokeStyle = ink; g.stroke();
+      g.beginPath(); g.arc(X(x + (lookX || 0)), Y(y + (lookY || 0)), pupilR * u, 0, Math.PI * 2);
+      g.fillStyle = ink; g.fill();
+    }
+    function eyeArc(x, y, r, flip) { // 闭眼弧: flip=false 为 ∩ (开心), true 为 ∪ (难过)
+      g.strokeStyle = ink; g.lineWidth = 6.5 * u;
+      g.beginPath();
+      if (!flip) g.arc(X(x), Y(y), r * u, Math.PI * 1.08, Math.PI * 1.92);
+      else g.arc(X(x), Y(y), r * u, Math.PI * 0.08, Math.PI * 0.92);
+      g.stroke();
+    }
+    function line(x1, y1, x2, y2, w) {
+      g.strokeStyle = ink; g.lineWidth = (w || 6) * u;
+      g.beginPath(); g.moveTo(X(x1), Y(y1)); g.lineTo(X(x2), Y(y2)); g.stroke();
+    }
+    function mouthOpen(x, y, w, h, tongue) {
+      ellipsePath(g, X(x), Y(y), w * u, h * u);
+      g.fillStyle = '#7a2e22'; g.fill();
+      if (tongue) {
+        ellipsePath(g, X(x), Y(y + h * 0.45), w * 0.55 * u, h * 0.45 * u);
+        g.fillStyle = '#e88ca0'; g.fill();
+      }
+    }
+    function mouthSmileOpen(x, y, w, h) { // 张口笑: 下半椭圆 (变换法, 不依赖 g.ellipse) + 舌头
+      g.save(); g.translate(X(x), Y(y)); g.scale(w * u, h * u);
+      g.beginPath(); g.arc(0, 0, 1, 0, Math.PI); g.closePath(); g.restore();
+      g.fillStyle = '#7a2e22'; g.fill();
+      ellipsePath(g, X(x), Y(y + h * 0.55), w * 0.5 * u, h * 0.4 * u);
+      g.fillStyle = '#e88ca0'; g.fill();
+    }
+    function mouthArc(x, y, r, flip) {
+      g.strokeStyle = ink; g.lineWidth = 6.5 * u;
+      g.beginPath();
+      if (!flip) g.arc(X(x), Y(y), r * u, Math.PI * 0.15, Math.PI * 0.85);
+      else g.arc(X(x), Y(y), r * u, Math.PI * 1.15, Math.PI * 1.85);
+      g.stroke();
+    }
+    function teeth(x, y, w, h) {
+      roundRectPath(g, X(x - w / 2), Y(y - h / 2), w * u, h * u, 4 * u);
+      g.fillStyle = '#ffffff'; g.fill();
+      g.lineWidth = 2.5 * u; g.strokeStyle = ink; g.stroke();
+      g.beginPath();
+      g.moveTo(X(x - w / 2), Y(y)); g.lineTo(X(x + w / 2), Y(y));
+      for (var i = -1; i <= 1; i++) { g.moveTo(X(x + i * w / 4), Y(y - h / 2)); g.lineTo(X(x + i * w / 4), Y(y + h / 2)); }
+      g.stroke();
+    }
+    function sweat(x, y, k) {
+      g.beginPath();
+      g.moveTo(X(x), Y(y - 15 * k));
+      g.bezierCurveTo(X(x + 10 * k), Y(y), X(x + 8 * k), Y(y + 9 * k), X(x), Y(y + 12 * k));
+      g.bezierCurveTo(X(x - 8 * k), Y(y + 9 * k), X(x - 10 * k), Y(y), X(x), Y(y - 15 * k));
+      g.fillStyle = '#7ec3ff'; g.fill();
+      g.lineWidth = 2 * u; g.strokeStyle = 'rgba(40,90,160,0.7)'; g.stroke();
+    }
+    function tear(x, y, len) {
+      g.strokeStyle = '#7ec3ff'; g.lineWidth = 7 * u;
+      g.beginPath(); g.moveTo(X(x), Y(y)); g.lineTo(X(x), Y(y + len)); g.stroke();
+    }
+    switch (id) {
+      case 'guixiao': // 鬼笑: 一眉高挑、半眯眼斜视、嘴角单边上扬
+        brow(-36, -45, 32, 0.18); brow(36, -33, 32, -0.12);
+        eyeOpen(-36, -8, 15, 9, 5, 4, 1); eyeOpen(36, -8, 15, 9, 5, 4, 1);
+        line(-51, -16, -21, -16, 5); line(21, -16, 51, -16, 5);
+        g.strokeStyle = ink; g.lineWidth = 6.5 * u;
+        g.beginPath(); g.moveTo(X(-18), Y(36)); g.quadraticCurveTo(X(4), Y(50), X(32), Y(28)); g.stroke();
+        break;
+      case 'jianxiao': // 奸笑: 眉毛内压、眯眼、露齿宽 grin
+        brow(-34, -32, 34, 0.5); brow(34, -32, 34, -0.5);
+        line(-51, -8, -21, -5, 6); line(21, -5, 51, -8, 6);
+        g.beginPath(); g.arc(X(-36), Y(1), 3.2 * u, 0, Math.PI * 2); g.fillStyle = ink; g.fill();
+        g.beginPath(); g.arc(X(36), Y(1), 3.2 * u, 0, Math.PI * 2); g.fill();
+        teeth(0, 38, 64, 24);
+        break;
+      case 'shuangxiao': // 爽笑: 闭眼弯弧、张口笑
+        brow(-36, -40, 30, 0); brow(36, -40, 30, 0);
+        eyeArc(-36, -8, 15, false); eyeArc(36, -8, 15, false);
+        mouthSmileOpen(0, 30, 30, 24);
+        break;
+      case 'daxiao': // 大笑: 闭眼、嘴张到最大、笑出眼泪
+        brow(-36, -42, 30, 0); brow(36, -42, 30, 0);
+        eyeArc(-36, -10, 15, false); eyeArc(36, -10, 15, false);
+        mouthOpen(0, 40, 30, 27, true);
+        sweat(-62, -4, 0.75); sweat(62, -4, 0.75);
+        break;
+      case 'jingkong': // 惊恐: 眉毛高拱、瞪眼小瞳孔、O 型嘴、冒汗
+        eyeArc(-36, -46, 14, false); eyeArc(36, -46, 14, false);
+        eyeOpen(-36, -8, 16, 19, 5, 0, -2); eyeOpen(36, -8, 16, 19, 5, 0, -2);
+        mouthOpen(0, 44, 13, 17, false);
+        sweat(63, -28, 0.9); sweat(-64, 8, 0.65);
+        break;
+      case 'fennu': // 愤怒: 红脸、竖眉、瞪眼、咬牙、青筋
+        brow(-34, -30, 36, 0.62); brow(34, -30, 36, -0.62);
+        eyeOpen(-36, -6, 15, 8, 5, 0, 2); eyeOpen(36, -6, 15, 8, 5, 0, 2);
+        line(-51, -14, -21, -14, 5); line(21, -14, 51, -14, 5);
+        teeth(0, 42, 52, 18);
+        g.strokeStyle = '#c0272d'; g.lineWidth = 5 * u;
+        g.beginPath(); g.moveTo(X(48), Y(-58)); g.lineTo(X(68), Y(-44)); g.stroke();
+        g.beginPath(); g.moveTo(X(68), Y(-58)); g.lineTo(X(48), Y(-44)); g.stroke();
+        break;
+      case 'liuhan': // 流汗(心虚): 八字眉、眼神乱瞟、波浪嘴、大汗滴
+        brow(-35, -36, 32, -0.4); brow(35, -36, 32, 0.4);
+        eyeOpen(-36, -8, 14, 11, 5, -6, 0); eyeOpen(36, -8, 14, 11, 5, -6, 0);
+        g.strokeStyle = ink; g.lineWidth = 6 * u;
+        g.beginPath(); g.moveTo(X(-26), Y(40));
+        g.quadraticCurveTo(X(-17), Y(31), X(-8), Y(40));
+        g.quadraticCurveTo(X(1), Y(49), X(10), Y(40));
+        g.quadraticCurveTo(X(18), Y(32), X(26), Y(40));
+        g.stroke();
+        sweat(57, -36, 1.15); sweat(-59, 12, 0.8);
+        break;
+      case 'sikao': // 思考: 一眉挑起、眼神上瞟、抿嘴、思考小点
+        brow(-36, -45, 32, 0.1); brow(36, -32, 32, 0);
+        eyeOpen(-36, -8, 14, 12, 5, 5, -4); eyeOpen(36, -8, 14, 12, 5, 5, -4);
+        line(-6, 42, 22, 42, 6);
+        g.beginPath(); g.arc(X(55), Y(-52), 4 * u, 0, Math.PI * 2); g.fillStyle = 'rgba(255,255,255,0.85)'; g.fill();
+        g.beginPath(); g.arc(X(66), Y(-65), 5.5 * u, 0, Math.PI * 2); g.fill();
+        break;
+      case 'ku': // 哭: 八字眉、闭眼、两道泪痕、撇嘴
+        brow(-35, -38, 32, -0.5); brow(35, -38, 32, 0.5);
+        eyeArc(-36, -2, 14, true); eyeArc(36, -2, 14, true);
+        tear(-36, 4, 32); tear(36, 4, 32);
+        mouthArc(0, 56, 20, true);
+        break;
+      case 'tiaoxin': // 挑衅: 单眼眨眼、挑眉、坏笑吐舌头
+        brow(-36, -36, 32, 0.05); brow(36, -43, 32, -0.15);
+        line(-50, -8, -22, -8, 6.5);
+        eyeOpen(36, -8, 15, 13, 6, 0, 0);
+        g.strokeStyle = ink; g.lineWidth = 6.5 * u;
+        g.beginPath(); g.moveTo(X(-20), Y(32)); g.quadraticCurveTo(X(2), Y(46), X(26), Y(30)); g.stroke();
+        roundRectPath(g, X(-2), Y(38), 22 * u, 24 * u, 8 * u);
+        g.fillStyle = '#e88ca0'; g.fill();
+        g.lineWidth = 2.5 * u; g.strokeStyle = 'rgba(122,46,34,0.6)'; g.stroke();
+        break;
+      default: // 默认脸 (与几何五官相近的平和表情)
+        brow(-36, -38, 30, 0); brow(36, -38, 30, 0);
+        eyeOpen(-36, -8, 13, 14, 6, 0, 0); eyeOpen(36, -8, 13, 14, 6, 0, 0);
+        mouthArc(0, 26, 20, false);
+    }
+  }
+  function faceTexture(id) {
+    var key = 'face_' + id;
+    if (texCache[key]) return texCache[key];
+    var c = mkCanvas(256, 256), g = c.getContext('2d');
+    drawFace(g, 128, 128, 112, id);
+    var tex = new THREE.CanvasTexture(c);
+    texCache[key] = tex;
+    return tex;
+  }
+  function bubbleTexture(id) { // 头顶气泡: 深色描金圆角气泡 + 尾巴 + 同款小脸
+    var key = 'bubble_' + id;
+    if (texCache[key]) return texCache[key];
+    var c = mkCanvas(256, 256), g = c.getContext('2d');
+    g.beginPath();
+    g.moveTo(112, 192); g.lineTo(144, 192); g.lineTo(128, 230); g.closePath();
+    g.fillStyle = 'rgba(12,13,20,0.95)'; g.fill();
+    roundRectPath(g, 30, 24, 196, 172, 28);
+    g.fillStyle = 'rgba(12,13,20,0.95)'; g.fill();
+    g.lineWidth = 5; g.strokeStyle = '#c9a227'; g.stroke();
+    drawFace(g, 128, 110, 64, id);
+    var tex = new THREE.CanvasTexture(c);
+    texCache[key] = tex;
+    return tex;
+  }
+  function drawFaceIcon(canvas, id) { // 供 app 的表情按钮/DOM 气泡画同款小脸
+    if (!canvas || !canvas.getContext) return;
+    var g = canvas.getContext('2d');
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    drawFace(g, canvas.width / 2, canvas.height / 2, Math.min(canvas.width, canvas.height) / 2 - 2, id);
+  }
+
   function makeCardMesh(card) {
     var grp = new THREE.Group();
     grp.rotation.order = 'YXZ'; // 先偏航再俯仰: 自己的底牌可立起朝向镜头
@@ -362,21 +567,22 @@
   /* ---------------- 人物建模 ---------------- */
   function addFace(head, opts) { // 五官几何点缀: 眼睛/眉毛/嘴唇/腮红, 全部在头部 +Z 正面
     opts = opts || {};
+    head.userData.features = []; // v1.7: 表情面罩启用时隐藏几何五官, 恢复时再显示
     var eyeMat = stdMat('eye', { color: 0x241a16, roughness: 0.35 });
     [-1, 1].forEach(function (s) {
       var eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), eyeMat);
-      eye.position.set(0.056 * s, 0.018, 0.148); head.add(eye);
+      eye.position.set(0.056 * s, 0.018, 0.148); head.add(eye); head.userData.features.push(eye);
       var brow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.008, 0.008), eyeMat);
-      brow.position.set(0.056 * s, 0.052, 0.15); brow.rotation.z = -0.15 * s; head.add(brow);
+      brow.position.set(0.056 * s, 0.052, 0.15); brow.rotation.z = -0.15 * s; head.add(brow); head.userData.features.push(brow);
       if (opts.blush) {
         var bl = new THREE.Mesh(new THREE.CircleGeometry(0.026, 10),
           new THREE.MeshBasicMaterial({ color: 0xe88ca0, transparent: true, opacity: 0.5 }));
-        bl.position.set(0.098 * s, -0.045, 0.122); bl.rotation.y = 0.5 * s; head.add(bl);
+        bl.position.set(0.098 * s, -0.045, 0.122); bl.rotation.y = 0.5 * s; head.add(bl); head.userData.features.push(bl);
       }
     });
     var lips = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8),
       stdMat(opts.lipKey || 'lips', { color: opts.lipColor || 0xb03a4b, roughness: 0.5 }));
-    lips.scale.set(1.5, 0.55, 0.6); lips.position.set(0, -0.062, 0.148); head.add(lips);
+    lips.scale.set(1.5, 0.55, 0.6); lips.position.set(0, -0.062, 0.148); head.add(lips); head.userData.features.push(lips);
   }
   function makeHead(r, opts) {
     var head = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14),
@@ -502,6 +708,20 @@
     neck.position.y = 1.06; grp.add(neck);
     var head = makeHead(0.148, { lipColor: 0x9a5a4a });
     head.position.y = 1.22; grp.add(head);
+    // v1.7 表情面罩: 球面贴片盖在头部正面 (phi 以 +Z 为中心, theta 以赤道为中心), 默认隐藏;
+    // 触发表情时换上对应自绘脸贴图并隐藏几何五官, 2.5 秒后恢复 (见 setFigEmote)
+    var faceCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.157, 18, 12, Math.PI / 2 - 0.95, 1.9, Math.PI / 2 - 0.92, 1.84),
+      new THREE.MeshBasicMaterial({ map: faceTexture('shuangxiao'), transparent: true, depthWrite: false }));
+    faceCap.position.y = 1.22; faceCap.visible = false;
+    grp.add(faceCap);
+    grp.userData.faceCap = faceCap;
+    grp.userData.headFeatures = head.userData.features || [];
+    // v1.7 头顶表情气泡 (名牌在 y=1.52, 气泡在其上方)
+    var bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture('shuangxiao'), transparent: true, depthWrite: false }));
+    bubble.scale.set(1.05, 1.05, 1); bubble.position.y = 2.2; bubble.visible = false;
+    grp.add(bubble);
+    grp.userData.bubble = bubble;
     var hairMat = new THREE.MeshStandardMaterial({ color: o.hair, roughness: 0.9 });
     var cap = new THREE.Mesh(new THREE.SphereGeometry(0.158, 14, 10), hairMat);
     cap.position.set(0, 1.265, -0.015); cap.scale.set(1, 0.8, 1); grp.add(cap);
@@ -933,6 +1153,40 @@
     }
   }
 
+  /* ---------------- 表情触发 (v1.7): 换脸 + 头顶气泡, EMOTE_MS 后自动恢复 ---------------- */
+  function setFigEmote(fig, emoteId) {
+    var ud = fig.userData;
+    if (ud.emoteTimer) { clearTimeout(ud.emoteTimer); ud.emoteTimer = null; }
+    if (!emoteId) {
+      ud.emote = null;
+      if (ud.faceCap) ud.faceCap.visible = false;
+      if (ud.bubble) ud.bubble.visible = false;
+      if (ud.headFeatures) ud.headFeatures.forEach(function (f) { f.visible = true; });
+      return;
+    }
+    ud.emote = emoteId;
+    if (ud.faceCap) {
+      ud.faceCap.material.map = faceTexture(emoteId);
+      ud.faceCap.material.needsUpdate = true;
+      ud.faceCap.visible = true;
+    }
+    if (ud.bubble) {
+      ud.bubble.material.map = bubbleTexture(emoteId);
+      ud.bubble.material.needsUpdate = true;
+      ud.bubble.visible = true;
+    }
+    if (ud.headFeatures) ud.headFeatures.forEach(function (f) { f.visible = false; });
+    ud.emoteTimer = setTimeout(function () { setFigEmote(fig, null); }, EMOTE_MS);
+  }
+  function showEmote(tableId, slot, emoteId) {
+    var tb = tables[tableId]; if (!tb) return false;
+    var fig = null;
+    (tb.rt.figs || []).forEach(function (f) { if (f.userData.slot === slot) fig = f; });
+    if (!fig) return false; // 本地玩家第一人称无化身, 其表情只走 HUD 反馈 (app 层处理)
+    setFigEmote(fig, emoteId);
+    return true;
+  }
+
   /* ---------------- 大厅 ---------------- */
   function init(canvas, tableCfgs, opts) {
     onTablePick = (opts && opts.onTablePick) || function () {};
@@ -1204,6 +1458,8 @@
   function ready() { return !!renderer; }
   function debugState() {
     var tb = focusTable ? tables[focusTable] : null;
+    var emotes = {}; // v1.7: 当前桌各座位正在显示的表情 (slot -> emoteId), 供冒烟断言
+    if (tb && tb.rt.figs) tb.rt.figs.forEach(function (f) { if (f.userData.emote) emotes[f.userData.slot] = f.userData.emote; });
     return {
       mode: mode, focusTable: focusTable,
       camera: camera ? { x: camera.position.x, y: camera.position.y, z: camera.position.z } : null,
@@ -1211,7 +1467,8 @@
       mySlot: tb ? tb.rt.mySlot : -1,
       eye: fpEye ? { x: fpEye.x, y: fpEye.y, z: fpEye.z } : null,
       titleVisible: tb ? tb.title.visible : null,
-      myChairVisible: tb && tb.rt.mySlot >= 0 ? tb.chairs[tb.rt.mySlot % tb.cfg.seats].visible : null
+      myChairVisible: tb && tb.rt.mySlot >= 0 ? tb.chairs[tb.rt.mySlot % tb.cfg.seats].visible : null,
+      emotes: emotes
     };
   }
 
@@ -1219,6 +1476,7 @@
     init: init, dealAnim: dealAnim, setTableView: setTableView, setLobbyView: setLobbyView,
     walkTo: walkTo, setJoystick: setJoystick, resize: resize, ready: ready,
     syncTable: syncTable, fxSwap: fxSwap, fxRedraw: fxRedraw, fxShuffle: fxShuffle, fxHighlight: fxHighlight,
-    debugState: debugState
+    debugState: debugState,
+    EMOTES: EMOTES, EMOTE_MS: EMOTE_MS, showEmote: showEmote, drawFaceIcon: drawFaceIcon
   };
 })();

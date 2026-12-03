@@ -26,6 +26,139 @@
   var fxState = { hand: -1, logCount: 0 }; // 技能特效: 已消费的过滤日志位置
   var wrapHome = null;             // #casinoWrap 在大厅里的原始位置(离桌时还原)
 
+  /* ================= 表情互动 (v1.7) =================
+   * 表情是公开互动, 不携带任何对局信息, 不进引擎、不影响结算; 真人只能手动点,
+   * AI 由表现层情绪规则触发 (见 scanAiEmotions)。id 必须与 casino3d 的 EMOTES 一致。 */
+  var EMOTES_META = [
+    { id: 'guixiao', name: '鬼笑' }, { id: 'jianxiao', name: '奸笑' },
+    { id: 'shuangxiao', name: '爽笑' }, { id: 'daxiao', name: '大笑' },
+    { id: 'jingkong', name: '惊恐' }, { id: 'fennu', name: '愤怒' },
+    { id: 'liuhan', name: '流汗' }, { id: 'sikao', name: '思考' },
+    { id: 'ku', name: '哭' }, { id: 'tiaoxin', name: '挑衅' }
+  ];
+  var EMOTE_IDS = {};
+  EMOTES_META.forEach(function (e) { EMOTE_IDS[e.id] = e.name; });
+  var EMOTE_MS = 2500;
+  var emoteState = {};   // playerId -> {emote, at, until} 当前正在显示的表情
+  var emoteTimers = {};  // playerId -> 清除计时器
+  var myLastEmoteAt = 0; // 本人发送冷却 (1 秒防刷屏)
+  var aiEmoteScan = { hand: -1, logCount: 0, counts: {}, lastAt: {}, resultDone: false }; // AI 情绪扫描状态
+
+  function currentMyId() { return mode === 'guest' ? guestPlayerId : (S ? S.humanId : null); }
+  function paintEmoteIcons(root) {
+    if (!window.Casino3D || !Casino3D.drawFaceIcon || !root || !root.querySelectorAll) return;
+    root.querySelectorAll('[data-emote-icon]').forEach(function (cv) {
+      try { Casino3D.drawFaceIcon(cv, cv.dataset ? cv.dataset.emoteIcon : cv.getAttribute('data-emote-icon')); } catch (err) {}
+    });
+  }
+  /* 统一渲染入口: 真人手动、联机同步、AI 情绪都走这里 (同一渲染路径)。
+     3D 里渲染到该玩家化身 (换脸+头顶气泡); 本人第一人称无化身, 只走 HUD 反馈。 */
+  function showEmoteFx(playerId, emoteId) {
+    if (!playerId || !EMOTE_IDS[emoteId]) return;
+    var now = Date.now();
+    var prev = emoteState[playerId];
+    if (prev && now - prev.at < 1000) return; // 同一玩家 1 秒内重复触发直接丢弃 (防刷屏)
+    emoteState[playerId] = { emote: emoteId, at: now, until: now + EMOTE_MS };
+    if (emoteTimers[playerId]) clearTimeout(emoteTimers[playerId]);
+    emoteTimers[playerId] = setTimeout(function () {
+      delete emoteState[playerId];
+      if (lastView) renderGame(lastView);
+    }, EMOTE_MS + 60);
+    if (threeOK && window.Casino3D && Casino3D.showEmote && myTable && lastView) {
+      var slot = lastView.players.findIndex(function (p) { return p.id === playerId; });
+      if (slot >= 0) { try { Casino3D.showEmote(myTable.id, slot, emoteId); } catch (err) {} }
+    }
+    if (lastView) renderGame(lastView); // DOM 气泡 + 本人 HUD 反馈
+  }
+  function myEmote(emoteId) {
+    var now = Date.now();
+    if (now - myLastEmoteAt < 1000) return; // 发送端冷却
+    var myId = currentMyId();
+    if (!myId) return;
+    myLastEmoteAt = now;
+    if (mode === 'guest') {
+      if (guest) guest.send({ type: 'emote', emote: emoteId }); // 房主会回播给全桌 (含本人)
+      showEmoteFx(myId, emoteId); // 本地先行反馈, 不等回播
+      return;
+    }
+    showEmoteFx(myId, emoteId);
+    if (mode === 'host') broadcastEmote(myId, emoteId);
+  }
+  function broadcastEmote(playerId, emoteId) {
+    if (host) host.broadcast({ type: 'emote', playerId: playerId, emote: emoteId });
+  }
+  function buildEmoteBar() {
+    var bar = $('emoteBar');
+    if (!bar) return;
+    bar.innerHTML = '<span class="emoteTitle">表情互动</span>' + EMOTES_META.map(function (e) {
+      return '<button type="button" class="emoteBtn" data-emote="' + e.id + '" title="' + e.name + '">' +
+        '<canvas width="34" height="34" data-emote-icon="' + e.id + '"></canvas><span>' + e.name + '</span></button>';
+    }).join('');
+    bar.querySelectorAll('[data-emote]').forEach(function (b) {
+      b.onclick = function () {
+        b.classList.add('pressed');
+        setTimeout(function () { b.classList.remove('pressed'); }, 220);
+        myEmote(b.dataset ? b.dataset.emote : b.getAttribute('data-emote'));
+      };
+    });
+    paintEmoteIcons(bar);
+  }
+
+  /* ---------- AI 自动表情 (表现层情绪规则, 不进引擎) ----------
+   * 数据来源: solo/host 模式下 app 可见的引擎全量日志 + result。
+   * 节制: 每名 AI 每手最多 2 次、两次间隔 ≥3 秒、带概率, 避免刷屏。 */
+  function aiEmote(pid, emoteId, prob) {
+    if (!S || !S.ai.has(pid)) return;
+    if (Math.random() > (prob == null ? 1 : prob)) return;
+    var now = Date.now();
+    if (aiEmoteScan.lastAt[pid] && now - aiEmoteScan.lastAt[pid] < 3000) return;
+    if ((aiEmoteScan.counts[pid] || 0) >= 2) return;
+    aiEmoteScan.counts[pid] = (aiEmoteScan.counts[pid] || 0) + 1;
+    aiEmoteScan.lastAt[pid] = now;
+    showEmoteFx(pid, emoteId);
+    if (mode === 'host') broadcastEmote(pid, emoteId);
+  }
+  function aiEmoteByName(name, emoteId, prob) {
+    if (!S) return;
+    var p = S.engine.players.find(function (x) { return x.name === name; });
+    if (p) aiEmote(p.id, emoteId, prob);
+  }
+  function scanAiEmotions() {
+    if (!S || mode === 'guest') return;
+    var e = S.engine;
+    if (e.handIndex !== aiEmoteScan.hand) {
+      aiEmoteScan = { hand: e.handIndex, logCount: 0, counts: {}, lastAt: aiEmoteScan.lastAt || {}, resultDone: false };
+    }
+    var logs = e.logs || [];
+    for (var i = aiEmoteScan.logCount; i < logs.length; i++) {
+      var L = logs[i]; if (!L || !L.text) continue;
+      var m;
+      if ((m = L.text.match(/指控成立! (.+?) 的搓牌造牌/))) aiEmoteByName(m[1], 'jingkong', 0.95); // 自己造牌被抓 -> 惊恐
+      else if ((m = L.text.match(/摊牌核查: (.+?) 的搓牌造牌被发现/))) aiEmoteByName(m[1], 'jingkong', 0.95);
+      else if (L.to && S.ai.has(L.to) && L.text.indexOf('你的「') === 0 && L.text.indexOf('抵消了') > 0) {
+        aiEmote(L.to, Math.random() < 0.6 ? 'fennu' : 'liuhan', 0.9); // 自己的技能被抵消 -> 愤怒/流汗
+      } else if (L.to && S.ai.has(L.to) && L.text.indexOf('你用「') === 0 && L.text.indexOf('抵消了') > 0) {
+        aiEmote(L.to, 'guixiao', 0.35); // 成功抵消别人的技能 -> 鬼笑 (低概率)
+      }
+    }
+    aiEmoteScan.logCount = logs.length;
+    if (e.phase === 'complete' && e.result && !aiEmoteScan.resultDone) {
+      aiEmoteScan.resultDone = true;
+      var bb = e.bigBlind || 20;
+      var winners = e.result.winners || [];
+      winners.forEach(function (w) {
+        if (!S.ai.has(w.id)) return;
+        if (w.hand && ['同花顺', '四条', '葫芦'].indexOf(w.hand) >= 0) aiEmote(w.id, 'guixiao', 0.8); // 摊牌大牌赢池 -> 鬼笑
+        else if (w.amount >= 25 * bb) aiEmote(w.id, Math.random() < 0.5 ? 'shuangxiao' : 'daxiao', 0.9); // 赢大池 -> 爽笑/大笑
+      });
+      e.players.forEach(function (p) {
+        if (!S.ai.has(p.id)) return;
+        var won = winners.some(function (w) { return w.id === p.id; });
+        if (!won && p.totalInvested >= 25 * bb) aiEmote(p.id, 'ku', 0.6); // 输掉大池 -> 哭
+      });
+    }
+  }
+
   var START_CHIPS = 1000; // 每位玩家初始筹码 (引擎内部记账单位, 显示时按本桌大盲换算为 BB)
   /* v1.6: 金额呈现统一走引擎的 formatBB/toBB, 禁止各处自己拼数字。
      fmtBB(chips[, unit]) -> "X BB" 文案; bbNum -> BB 数值 (输入框回填用)。
@@ -136,6 +269,7 @@
   function afterEngineChange() {
     renderGame();
     if (mode === 'host') broadcastViews();
+    scanAiEmotions(); // AI 情绪反应 (表现层, 不进引擎)
     scheduleDrive();
   }
   function needsAI() {
@@ -200,6 +334,12 @@
         var pid = host.playerOf(key);
         if (!pid || !S) return;
         applyAction(pid, msg.kind, msg.payload);
+      },
+      onEmote: function (key, msg) { // 客人表情: 房主本地渲染 + 转发全桌 (含发送者, 其本地已先行反馈, 重复触发会被渲染冷却合并)
+        var pid = host.playerOf(key);
+        if (!pid || !msg || !EMOTE_IDS[msg.emote]) return;
+        showEmoteFx(pid, msg.emote);
+        broadcastEmote(pid, msg.emote);
       },
       onLeave: function (key) {
         var pid = host.playerOf(key);
@@ -272,6 +412,8 @@
           guestPlayerId = msg.playerId;
           enterTableView();
           $('waitInfo').textContent = '已入座,等待房主开始对局…';
+        } else if (msg.type === 'emote') { // 房主转发的全桌表情 (含本人回播, 与本地先行反馈由渲染冷却合并)
+          if (msg.playerId) showEmoteFx(msg.playerId, msg.emote);
         } else if (msg.type === 'view') {
           lastView = msg.view;
           if ($('tableView').classList.contains('hidden')) enterTableView();
@@ -388,7 +530,9 @@
     // 对手
     $('opponents').innerHTML = view.players.filter(function (p) { return p.id !== myId; }).map(function (p) {
       var cards = p.hole ? p.hole.map(function (c) { return cardHtml(c); }).join('') : Array(p.holeCount).fill(cardHtml(null, true)).join('');
-      return '<div class="opp' + (view.actorId === p.id ? ' turn' : '') + (p.folded ? ' folded' : '') + '">' +
+      var es = emoteState[p.id]; // v1.7: 对手名牌上方的表情气泡 (DOM 版, 与 3D 气泡同步)
+      var bubbleHtml = es ? '<div class="emoteBubble"><canvas width="46" height="46" data-emote-icon="' + es.emote + '"></canvas><span>' + esc(EMOTE_IDS[es.emote] || '') + '</span></div>' : '';
+      return '<div class="opp' + (view.actorId === p.id ? ' turn' : '') + (p.folded ? ' folded' : '') + '">' + bubbleHtml +
         '<div class="nm">' + esc(p.name) + ' <span class="mini">' + p.roleName + (p.isButton ? ' · 庄' : '') + '</span></div>' +
         '<div class="cards">' + cards + '</div>' +
         // 对手名牌只显示公开信息(昵称/角色/筹码/注额/状态): 技能使用情况是隐藏信息, 绝不在名牌出现;
@@ -412,6 +556,20 @@
     $('logList').innerHTML = view.logs.slice(-80).map(function (t) { return '<div>' + esc(t) + '</div>'; }).join('');
     $('logList').scrollTop = $('logList').scrollHeight;
     renderPhasePanel(view, myId);
+    // v1.7: 本人第一人称看不到自己的脸 — 触发表情时在 HUD 飘一个同款气泡做即时反馈
+    var myEs = myId ? emoteState[myId] : null;
+    var fx = $('myEmoteFx');
+    if (fx) {
+      if (myEs) {
+        fx.innerHTML = '<div class="emoteBubble mine"><canvas width="46" height="46" data-emote-icon="' + myEs.emote + '"></canvas><span>' + esc(EMOTE_IDS[myEs.emote] || '') + ' · 已发送</span></div>';
+        fx.classList.remove('hidden');
+      } else {
+        fx.innerHTML = '';
+        fx.classList.add('hidden');
+      }
+    }
+    paintEmoteIcons($('opponents'));
+    if (fx) paintEmoteIcons(fx);
   }
   /* 技能 3D 特效: 只读本玩家过滤后的日志(view.logs 已按接收者过滤),
      暗反制的假换牌日志只出现在被骗者自己的日志里, 因此假动画也只在他屏幕上播。 */
@@ -571,6 +729,7 @@
   }
   renderLobby();
   initJoystick();
+  buildEmoteBar();
   init3D();
 
   /* 冒烟测试钩子 (不影响正常游玩): 供 test/smoke.test.js 驱动入座/离桌并读回视图 */
@@ -578,6 +737,9 @@
     sit: function (tid) { var t = tableById(tid); if (!t) return false; openSit(t, 'solo'); $('btnConfirmSit').onclick(); return true; },
     leave: function () { $('btnLeave').onclick(); },
     view: function () { return lastView; },
-    state: function () { return { mode: mode, table: myTable ? myTable.id : null, seat: mySeat, threeOK: threeOK }; }
+    state: function () { return { mode: mode, table: myTable ? myTable.id : null, seat: mySeat, threeOK: threeOK }; },
+    emote: function (emoteId) { myEmote(emoteId); }, // v1.7: 模拟本人点表情按钮
+    showEmoteFor: function (playerId, emoteId) { showEmoteFx(playerId, emoteId); }, // v1.7: 模拟某个玩家(联机同步/AI)发来表情
+    emoteState: function () { return emoteState; } // v1.7: 当前正在显示的表情状态
   };
 })();
