@@ -26,6 +26,14 @@
   var fxState = { hand: -1, logCount: 0 }; // 技能特效: 已消费的过滤日志位置
   var wrapHome = null;             // #casinoWrap 在大厅里的原始位置(离桌时还原)
 
+  var START_CHIPS = 1000; // 每位玩家初始筹码 (引擎内部记账单位, 显示时按本桌大盲换算为 BB)
+  /* v1.6: 金额呈现统一走引擎的 formatBB/toBB, 禁止各处自己拼数字。
+     fmtBB(chips[, unit]) -> "X BB" 文案; bbNum -> BB 数值 (输入框回填用)。
+     unit 缺省取当前桌大盲 (myTable.bb), 大厅桌卡按各桌自己的大盲传参。 */
+  function fmtBB(chips, unit) { return E.formatBB(chips, unit || (myTable ? myTable.bb : 20)); }
+  function bbNum(chips, unit) { return E.toBB(chips, unit || (myTable ? myTable.bb : 20)); }
+  function curBB() { return myTable ? myTable.bb : 20; }
+
   function myName() { return ($('nickname').value || '玩家').trim() || '玩家'; }
   function tableById(id) { return TABLES.find(function (t) { return t.id === id; }); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
@@ -37,7 +45,7 @@
       var taken = takenSeats(t.id);
       var dots = '';
       for (var i = 0; i < t.seats; i++) dots += '<div class="seatDot' + (taken[i] ? ' taken' : '') + '">' + (i + 1) + '</div>';
-      html += '<div class="tableCard"><h3>' + t.name + ' <span class="small">盲注 ' + t.sb + '/' + t.bb + '</span></h3>' +
+      html += '<div class="tableCard"><h3>' + t.name + ' <span class="small">盲注 ' + fmtBB(t.sb, t.bb) + ' / ' + fmtBB(t.bb, t.bb) + ' · 买入 ' + fmtBB(START_CHIPS, t.bb) + '</span></h3>' +
         '<div class="dealerChip"><span class="dealerFace" style="background:' + t.dealer.dressCss + '"></span><span>荷官: <b>' + t.dealer.name + '</b> 在线发牌</span></div>' +
         '<div class="seatDots">' + dots + '</div>' +
         '<div class="row">' +
@@ -111,7 +119,7 @@
     for (var i = 0; i < myTable.seats; i++) {
       var o = occ[i];
       if (!o) continue;
-      eng.addPlayer({ id: 'seat' + i, name: o.name, role: o.role, chips: 1000 });
+      eng.addPlayer({ id: 'seat' + i, name: o.name, role: o.role, chips: START_CHIPS });
       if (o.ai) ai.add('seat' + i);
     }
     S = { engine: eng, ai: ai, humanId: humanId };
@@ -121,7 +129,7 @@
     var e = S.engine;
     if (e.phase !== 'complete' && e.phase !== 'idle') return; // 对局进行中忽略「开始对局」的重复点击 (引擎层也会抛错拦截)
     var withChips = e.players.filter(function (p) { return p.chips > 0; });
-    if (withChips.length < 2) e.players.forEach(function (p) { if (p.chips <= 0) p.chips = 1000; }); // 娱乐补给: 只补破产玩家, 不再把有筹码玩家的筹码重置成 1000 (v1.4 修复)
+    if (withChips.length < 2) e.players.forEach(function (p) { if (p.chips <= 0) p.chips = START_CHIPS; }); // 娱乐补给: 只补破产玩家, 不再把有筹码玩家的筹码重置成 1000 (v1.4 修复)
     e.startHand();
     afterEngineChange();
   }
@@ -312,7 +320,7 @@
       fxState = { hand: -1, logCount: 0 };
       if (window.Casino3D && Casino3D.resize) setTimeout(function () { Casino3D.resize(); }, 30);
     }
-    $('tableInfo').textContent = myTable.name + ' · 盲注 ' + myTable.sb + '/' + myTable.bb + ' · 荷官 ' + myTable.dealer.name;
+    $('tableInfo').textContent = myTable.name + ' · 盲注 ' + fmtBB(myTable.sb) + '/' + fmtBB(myTable.bb) + ' · 荷官 ' + myTable.dealer.name;
     $('dealerBar').innerHTML = '<span class="dealerFace" style="background:' + myTable.dealer.dressCss + '"></span><b>荷官 ' + myTable.dealer.name + '</b> <span class="small">发牌中 · 中立裁判</span>';
     $('hostControls').classList.toggle('hidden', mode === 'guest');
     $('btnStartHand').textContent = mode === 'solo' ? '开始对局 / 下一手' : '开始对局 / 下一手(房主)';
@@ -373,7 +381,7 @@
       driveFxFromLogs(view, myId);
     }
     $('streetInfo').textContent = '第 ' + view.handIndex + ' 手 · ' + view.streetName + ' · 阶段: ' + ({ defense: '防御预置', skill: '技能提交', betting: '下注', complete: '本手结束', idle: '等待开始' }[view.phase] || view.phase);
-    $('potInfo').textContent = '底池 ' + view.pot;
+    $('potInfo').textContent = '底池 ' + fmtBB(view.pot);
     var board = view.board.map(function (c) { return cardHtml(c); }).join('');
     for (var i = view.board.length; i < 5; i++) board += cardHtml(null);
     $('boardCards').innerHTML = board;
@@ -385,14 +393,14 @@
         '<div class="cards">' + cards + '</div>' +
         // 对手名牌只显示公开信息(昵称/角色/筹码/注额/状态): 技能使用情况是隐藏信息, 绝不在名牌出现;
         // 自己的已用技能只在下方自己的技能面板里看
-        '<div class="mini">筹码 ' + p.chips + (p.streetBet ? ' · 本轮注 ' + p.streetBet : '') + (p.folded ? ' · 已弃牌' : '') + (p.allin ? ' · 全下' : '') + '</div>' + '</div>';
+        '<div class="mini">筹码 ' + fmtBB(p.chips) + (p.streetBet ? ' · 本轮注 ' + fmtBB(p.streetBet) : '') + (p.folded ? ' · 已弃牌' : '') + (p.allin ? ' · 全下' : '') + '</div>' + '</div>';
     }).join('');
     // 自己
     if (view.me) {
       $('myCards').innerHTML = view.me.hole.map(function (c) { return cardHtml(c); }).join('');
       var meP = view.players.find(function (p) { return p.id === myId; });
-      $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>(' + (meP ? meP.roleName : '') + ') · 筹码 ' + view.me.chips +
-        (meP && meP.streetBet ? ' · 本轮注 ' + meP.streetBet : '') + (view.me.canAccuse ? ' · <span style="color:#ff8080">已掌握出千证据!</span>' : '');
+      $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>(' + (meP ? meP.roleName : '') + ') · 筹码 ' + fmtBB(view.me.chips) +
+        (meP && meP.streetBet ? ' · 本轮注 ' + fmtBB(meP.streetBet) : '') + (view.me.canAccuse ? ' · <span style="color:#ff8080">已掌握出千证据!</span>' : '');
       renderIntel(view);
     }
     // 结果
@@ -476,18 +484,21 @@
     if (view.phase === 'betting') {
       if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>' + (me.canAccuse ? '<p class="small">你有出千证据,将在轮到你时可指控</p>' : ''); return; }
       var call = me.callAmount;
+      var meP2 = view.players.find(function (p) { return p.id === myId; });
+      var allinTo = (meP2 ? meP2.streetBet : 0) + me.chips; // 全下到的总注额 (筹码), 文案按 BB 显示
       var html2 = '<h4>③ 你的行动</h4><div class="betBtns">' +
         (me.canAccuse ? '<button class="accuse" id="btnAccuse">🚨 指控出千!</button>' : '') +
         '<button id="btnFold">弃牌</button>' +
-        (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + call + '</button>') +
-        '<input type="number" id="raiseAmt" value="' + me.minRaiseTo + '" min="' + me.minRaiseTo + '" step="10" style="width:100px">' +
-        '<button id="btnRaise">加注到</button><button id="btnAllin">全下</button></div>' +
-        '<p class="small">指控不消耗下注动作: 指控后仍可正常下注。跟注额 ' + call + ',最小加注到 ' + me.minRaiseTo + '</p>';
+        (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + fmtBB(call) + '</button>') +
+        '<input type="number" id="raiseAmt" value="' + bbNum(me.minRaiseTo) + '" min="' + bbNum(me.minRaiseTo) + '" step="0.5" style="width:100px"> BB' +
+        '<button id="btnRaise">加注到</button><button id="btnAllin">全下(' + fmtBB(allinTo) + ')</button></div>' +
+        '<p class="small">指控不消耗下注动作: 指控后仍可正常下注。跟注额 ' + fmtBB(call) + ',最小加注到 ' + fmtBB(me.minRaiseTo) + ';加注输入框单位为 BB(步进 0.5 BB)</p>';
       panel.innerHTML = html2;
       $('btnFold').onclick = function () { myAction('bet', { type: 'fold' }); };
       var ck = $('btnCheck'); if (ck) ck.onclick = function () { myAction('bet', { type: 'check' }); };
       var ca = $('btnCall'); if (ca) ca.onclick = function () { myAction('bet', { type: 'call' }); };
-      $('btnRaise').onclick = function () { myAction('bet', { type: 'raise', amount: +$('raiseAmt').value }); };
+      // 输入是 BB, 提交时换算回筹码给引擎 (引擎内部始终以筹码记账)
+      $('btnRaise').onclick = function () { myAction('bet', { type: 'raise', amount: Math.round((+$('raiseAmt').value) * curBB()) }); };
       $('btnAllin').onclick = function () { myAction('bet', { type: 'allin' }); };
       var ac = $('btnAccuse'); if (ac) ac.onclick = function () { myAction('bet', { type: 'accuse' }); };
       return;

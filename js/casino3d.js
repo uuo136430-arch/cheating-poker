@@ -693,7 +693,10 @@
       [deckSide, deckSide, deckTop, deckSide, deckSide, deckSide]);
     deckMesh.position.set(0.55, 1.09, -(R - 0.55));
     grp.add(deckMesh);
-    var title = makeLabel(t.name + ' · 盲注 ' + t.sb + '/' + t.bb, '#ffffff', 2.6, 0.65);
+    // v1.6: 桌名牌盲注也按 BB 显示, 与全站统一走引擎的 formatBB (casino3d 不另拼格式)
+    var bbTxt = (window.PokerEngine && window.PokerEngine.formatBB)
+      ? window.PokerEngine.formatBB(t.sb, t.bb) + '/' + window.PokerEngine.formatBB(t.bb, t.bb) : (t.sb + '/' + t.bb);
+    var title = makeLabel(t.name + ' · 盲注 ' + bbTxt, '#ffffff', 2.6, 0.65);
     title.position.set(0, 2.75, 0); grp.add(title);
     grp.traverse(function (o) { o.userData.tableId = t.id; });
     scene.add(grp);

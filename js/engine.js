@@ -118,6 +118,21 @@
   };
   const STREET_NAMES = ['翻前', '翻牌', '转牌', '河牌'];
 
+  /* ---------------- BB 计价格式化 (v1.6) ----------------
+   * 引擎内部始终以筹码 (chips) 记账; 只有呈现层 (日志/结算文案) 按 BB 输出。
+   * formatBB: 筹码 -> "X BB" 文案 (整数不带小数, 非整数最多 1 位小数)。
+   * toBB: 筹码 -> BB 数值 (供输入框回填, 保留 2 位小数去浮点噪声)。 */
+  function formatBB(chips, bbUnit) {
+    const unit = bbUnit > 0 ? bbUnit : 20;
+    let v = Math.round((chips / unit) * 10) / 10;
+    if (v === 0) v = 0; // 抹掉 -0
+    return (Number.isInteger(v) ? String(v) : v.toFixed(1)) + ' BB';
+  }
+  function toBB(chips, bbUnit) {
+    const unit = bbUnit > 0 ? bbUnit : 20;
+    return Math.round((chips / unit) * 100) / 100;
+  }
+
   /* ---------------- 引擎主体 ---------------- */
   class Engine {
     constructor(opts) {
@@ -125,6 +140,7 @@
       this.rand = mulberry32(opts.seed != null ? opts.seed : (Date.now() % 2147483647));
       this.smallBlind = opts.smallBlind || 10;
       this.bigBlind = opts.bigBlind || 20;
+      this.bbUnit = opts.bbUnit || this.bigBlind; // v1.6: 日志/结算金额的 BB 换算单位 (建桌注入, 默认=大盲)
       this.players = [];           // 按座位顺序
       this.buttonIdx = -1;
       this.priorityIdx = -1;       // 技能优先位: 与庄家按钮独立的标记, 每手顺移一格 (v1.4 修复: 原先由 button+handIndex 推导, 1v1 时两者抵消导致优先位永不对调)
@@ -159,6 +175,7 @@
     }
     player(id) { return this.players.find(p => p.id === id); }
     activePlayers() { return this.players.filter(p => !p.folded); }
+    fmt(chips) { return formatBB(chips, this.bbUnit); } // 引擎日志/结算金额统一出口: 筹码 -> BB 文案
     log(text, to) { this.logs.push({ text: text, to: to || null, street: this.street }); }
     publicLog(text) { this.log(text, null); }
 
@@ -536,7 +553,7 @@
         const amt = Math.min(this.callAmount(id), p.chips);
         if (amt <= 0) return false;
         this._pay(p, amt); p.acted = true;
-        this.publicLog(p.name + ' 跟注 ' + amt + (p.allin ? '(全下)' : ''));
+        this.publicLog(p.name + ' 跟注 ' + this.fmt(amt) + (p.allin ? '(全下)' : ''));
       } else if (type === 'raise') {
         let to = Math.floor(Number(action.amount));
         // v1.4 修复: 金额为 NaN/undefined/Infinity 时必须拒绝 — 原先 NaN 比较全为 false 会一路放行, 把筹码与 currentBet 污染成 NaN
@@ -552,7 +569,7 @@
         this.currentBet = to;
         for (const o of this.players) if (o.id !== id && !o.folded && !o.allin) o.acted = false;
         p.acted = true;
-        this.publicLog(p.name + ' 加注到 ' + to + (p.allin ? '(全下)' : ''));
+        this.publicLog(p.name + ' 加注到 ' + this.fmt(to) + (p.allin ? '(全下)' : ''));
       } else if (type === 'allin') {
         const to = p.streetBet + p.chips;
         if (to <= p.streetBet) return false;
@@ -563,7 +580,7 @@
           this.currentBet = to;
         }
         p.acted = true;
-        this.publicLog(p.name + ' 全下到 ' + to);
+        this.publicLog(p.name + ' 全下到 ' + this.fmt(to));
       } else return false;
       // 推进
       if (this.activePlayers().length <= 1) { this._endHandByFold(); return true; }
@@ -630,10 +647,10 @@
       if (winner) {
         const maxOther = Math.max(0, ...this.players.filter(x => x.id !== winner.id).map(x => x.totalInvested));
         const excess = Math.max(0, winner.totalInvested - maxOther);
-        if (excess > 0) { winner.chips += excess; winner.totalInvested -= excess; this.log(winner.name + ' 收回未被跟注的 ' + excess, null); }
+        if (excess > 0) { winner.chips += excess; winner.totalInvested -= excess; this.log(winner.name + ' 收回未被跟注的 ' + this.fmt(excess), null); }
         const pot = this.potTotal();
         winner.chips += pot;
-        this.result = { winners: [{ id: winner.id, amount: pot, hand: '对手弃牌' }], voidHand: false, message: winner.name + ' 赢得底池 ' + pot + '(其余玩家弃牌/被识破)' };
+        this.result = { winners: [{ id: winner.id, amount: pot, hand: '对手弃牌' }], voidHand: false, message: winner.name + ' 赢得底池 ' + this.fmt(pot) + '(其余玩家弃牌/被识破)' };
         this.publicLog('🏆 ' + this.result.message);
       }
       this.phase = 'complete';
@@ -711,7 +728,7 @@
         }
       }
       for (const pid of Object.keys(payouts)) this.player(pid).chips += payouts[pid];
-      const msg = winInfo.map(w => { const p = this.player(w.id); return p.name + ' 以「' + w.hand + '」赢得 ' + w.amount; }).join('; ');
+      const msg = winInfo.map(w => { const p = this.player(w.id); return p.name + ' 以「' + w.hand + '」赢得 ' + this.fmt(w.amount); }).join('; ');
       this.result = { winners: winInfo, voidHand: false, message: msg, offenders: [...offenders] };
       this.publicLog('🏆 摊牌: ' + msg);
       for (const p of actives) this.publicLog(p.name + ' 底牌: ' + p.hole.map(cardStr).join(' ') + (offenders.has(p.id) ? '(造牌判负)' : ''));
@@ -764,5 +781,5 @@
     }
   }
 
-  return { Engine, ROLES, SKILLS, STREET_NAMES, evaluate7, handName, cardStr, rankStr, mulberry32 };
+  return { Engine, ROLES, SKILLS, STREET_NAMES, evaluate7, handName, cardStr, rankStr, mulberry32, formatBB, toBB };
 });
