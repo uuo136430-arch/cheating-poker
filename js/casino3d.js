@@ -31,7 +31,7 @@
   var chandLights = []; // 每桌吊灯点光源
   var pixRatio = 1.75, frameAcc = 0, frameCnt = 0; // 自适应画质统计
   var SKIN = 0xf2c49b;
-  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085 };
+  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a };
   var CHIP_COLORS = [0xd4af37, 0xc0272d, 0x2456a6, 0xe8e6df];
   var GOLD = 0xc9a227;
 
@@ -572,8 +572,10 @@
     [-1, 1].forEach(function (s) {
       var eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 6), eyeMat);
       eye.position.set(0.056 * s, 0.018, 0.148); head.add(eye); head.userData.features.push(eye);
-      var brow = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.008, 0.008), eyeMat);
-      brow.position.set(0.056 * s, 0.052, 0.15); brow.rotation.z = -0.15 * s; head.add(brow); head.userData.features.push(brow);
+      var brow = opts.thickBrows
+        ? new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.021, 0.01), eyeMat)   // v1.9 大军: 浓眉 (更宽更厚, 压眼怒相)
+        : new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.008, 0.008), eyeMat);
+      brow.position.set(0.056 * s, opts.thickBrows ? 0.048 : 0.052, 0.15); brow.rotation.z = -0.15 * s; head.add(brow); head.userData.features.push(brow);
       if (opts.blush) {
         var bl = new THREE.Mesh(new THREE.CircleGeometry(0.026, 10),
           new THREE.MeshBasicMaterial({ color: 0xe88ca0, transparent: true, opacity: 0.5 }));
@@ -664,21 +666,37 @@
   var ROLE_OUTFIT = {
     gaojin: { cloth: 0xf0ead8, rough: 0.55, metal: 0.0, hair: 0x191919, hairStyle: 0, accent: 'bowtie' },
     axing: { cloth: 0x6c3483, rough: 0.9, metal: 0.0, hair: 0x4a2c14, hairStyle: 1, accent: 'hood' },
-    xiaodao: { cloth: 0x1f4e4a, rough: 0.45, metal: 0.35, hair: 0x101010, hairStyle: 2, accent: 'zipper' }
+    xiaodao: { cloth: 0x1f4e4a, rough: 0.45, metal: 0.35, hair: 0x101010, hairStyle: 2, accent: 'zipper' },
+    // v1.8 新角色着装
+    shiyijian: { cloth: 0x3d2b56, rough: 0.5, metal: 0.1, hair: 0x1a1a1a, hairStyle: 0, accent: 'gloves' },   // 石一坚: 深紫魔术礼服 + 白手套
+    chenjincheng: { cloth: 0x232326, rough: 0.5, metal: 0.05, hair: 0x3a3a3a, hairStyle: 2, accent: 'redtie' }, // 陈金城: 炭黑三件套 + 暗红领带
+    qimeng: { cloth: 0xb01e28, rough: 0.42, metal: 0.08, hair: 0x191410, hairStyle: 3, accent: '', female: true }, // 绮梦: 红色长裙女性建模 (与荷官礼服色/发型区分)
+    longwu: { cloth: 0x0e0e10, rough: 0.55, metal: 0.05, hair: 0x0c0c0c, hairStyle: 2, accent: 'sunglasses' },  // 龙五: 全黑西装 + 墨镜
+    // v1.9 新角色着装
+    sanshu: { cloth: 0xd96f32, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 1, accent: '', round: true, legColor: 0x3f6fb5 }, // 三叔: 橙色花衬衫 + 蓝大裤衩 + 圆润体型 (喜剧感)
+    dajun: { cloth: 0x2f353d, rough: 0.6, metal: 0.05, hair: 0x101010, hairStyle: 2, accent: 'maocollar', thickBrows: true, powerPose: true } // 大军: 深色中山装立领 + 发功手势 (一臂抬起) + 浓眉
   };
   function makeFigure(role) { // 坐姿人形 (对局座位); 本地玩家化身也用它但永不可见
     var o = ROLE_OUTFIT[role] || { cloth: 0x666666, rough: 0.8, metal: 0, hair: 0x222222, hairStyle: 2, accent: '' };
     var grp = new THREE.Group();
     var clothMat = new THREE.MeshStandardMaterial({ color: o.cloth, roughness: o.rough, metalness: o.metal });
     var skinMat = stdMat('skin', { color: SKIN, roughness: 0.62 });
-    // 躯干: Lathe 肩腰曲线 (坐姿, 略前倾由 group 子层 pivot 实现)
+    // 躯干: Lathe 肩腰曲线 (坐姿, 略前倾由 group 子层 pivot 实现); 女性角色换礼服裙身曲线 (复用荷官 Lathe 管线, 坐姿裙摆版)
     var torso = new THREE.Group(); torso.position.y = 0.52; grp.add(torso);
     var pts = [];
-    [[0.20, 0.0], [0.215, 0.14], [0.175, 0.30], [0.185, 0.42], [0.115, 0.52]].forEach(function (p) {
-      pts.push(new THREE.Vector2(p[0], p[1]));
-    });
+    var profile = o.female
+      ? [[0.30, 0.0], [0.27, 0.10], [0.16, 0.26], [0.135, 0.36], [0.155, 0.46], [0.10, 0.53]]  // 绮梦: 裙摆→收腰→胸→肩
+      : o.round
+      ? [[0.27, 0.0], [0.29, 0.14], [0.25, 0.30], [0.245, 0.42], [0.15, 0.52]]               // 三叔: 圆润肚腩体型
+      : [[0.20, 0.0], [0.215, 0.14], [0.175, 0.30], [0.185, 0.42], [0.115, 0.52]];
+    profile.forEach(function (p) { pts.push(new THREE.Vector2(p[0], p[1])); });
     var chest = new THREE.Mesh(new THREE.LatheGeometry(pts, 14), clothMat);
     torso.add(chest);
+    if (o.female) { // 绮梦: 裙摆描金边 (与荷官同管线, 红裙区分)
+      var trim = new THREE.Mesh(new THREE.TorusGeometry(0.285, 0.012, 8, 22),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      trim.rotation.x = Math.PI / 2; trim.position.y = 0.03; torso.add(trim);
+    }
     if (o.accent === 'bowtie') { // 高进: 黑领结 + 白衬衫前襟
       var shirt = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.3, 0.02),
         stdMat('shirt', { color: 0xffffff, roughness: 0.6 }));
@@ -693,21 +711,51 @@
       var zip = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.42, 0.012),
         stdMat('zipper', { color: 0xb9c4c9, roughness: 0.3, metalness: 0.8 }));
       zip.position.set(0, 0.27, 0.183); zip.rotation.x = 0.08; torso.add(zip);
+    } else if (o.accent === 'redtie') { // 陈金城: 深灰衬衫前襟 + 暗红领带
+      var shirt2 = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.32, 0.02),
+        stdMat('darkshirt', { color: 0x3c3f45, roughness: 0.6 }));
+      shirt2.position.set(0, 0.3, 0.172); shirt2.rotation.x = 0.1; torso.add(shirt2);
+      var tie = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.3, 0.014),
+        stdMat('redtie', { color: 0x7e1f2b, roughness: 0.45 }));
+      tie.position.set(0, 0.29, 0.186); tie.rotation.x = 0.1; torso.add(tie);
+    } else if (o.accent === 'maocollar') { // 大军: 中山装立领 + 同色盘扣前襟
+      var collar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.07, 12, 1, true), clothMat);
+      collar.position.set(0, 0.52, 0.01); torso.add(collar);
+      var placket = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.4, 0.012),
+        stdMat('maobutton', { color: 0x1c2126, roughness: 0.5 }));
+      placket.position.set(0, 0.28, 0.178); placket.rotation.x = 0.08; torso.add(placket);
     }
-    // 手臂: 肩→桌面前伸 (坐姿搭桌)
+    // 手臂: 肩→桌面前伸 (坐姿搭桌); 石一坚戴白手套 (魔术师标志)
+    var handMat = o.accent === 'gloves' ? stdMat('glove', { color: 0xf5f2ea, roughness: 0.7 }) : skinMat;
+    var armPivots = [];
     [-1, 1].forEach(function (s) {
       var pivot = new THREE.Group();
       pivot.position.set(0.20 * s, 0.44, 0.01); torso.add(pivot);
       var a = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.036, 0.46, 8), clothMat);
       a.position.y = -0.22; pivot.add(a);
-      var hand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
+      var hand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), handMat);
       hand.position.y = -0.47; pivot.add(hand);
       pivot.rotation.x = -1.05; pivot.rotation.z = 0.18 * s;
+      armPivots.push(pivot);
     });
+    if (o.powerPose) { // 大军发功手势感: 右臂抬起前推 (掌心朝桌), 左臂沉肘压桌
+      armPivots[1].rotation.x = -1.95; armPivots[1].rotation.z = 0.05;
+      armPivots[0].rotation.x = -0.6;
+    }
     var neck = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.1, 10), skinMat);
     neck.position.y = 1.06; grp.add(neck);
-    var head = makeHead(0.148, { lipColor: 0x9a5a4a });
+    var head = makeHead(0.148, o.female ? { blush: true, lipColor: 0xc22e42 } : { lipColor: 0x9a5a4a, thickBrows: !!o.thickBrows });
     head.position.y = 1.22; grp.add(head);
+    if (o.accent === 'sunglasses') { // 龙五: 墨镜 (挂在头部正面, 表情面罩启用时随五官一起隐藏)
+      var shades = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.055, 0.03),
+        stdMat('shades', { color: 0x0a0a0c, roughness: 0.25, metalness: 0.4 }));
+      shades.position.set(0, 0.022, 0.148); head.add(shades); head.userData.features.push(shades);
+      [-1, 1].forEach(function (s) {
+        var temple = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.014, 0.13),
+          stdMat('shades', { color: 0x0a0a0c, roughness: 0.25, metalness: 0.4 }));
+        temple.position.set(0.125 * s, 0.026, 0.075); head.add(temple); head.userData.features.push(temple);
+      });
+    }
     // v1.7 表情面罩: 球面贴片盖在头部正面 (phi 以 +Z 为中心, theta 以赤道为中心), 默认隐藏;
     // 触发表情时换上对应自绘脸贴图并隐藏几何五官, 2.5 秒后恢复 (见 setFigEmote)
     var faceCap = new THREE.Mesh(
@@ -731,9 +779,16 @@
     } else if (o.hairStyle === 0) { // 高进: 背头侧块
       var side = new THREE.Mesh(new THREE.SphereGeometry(0.155, 12, 10), hairMat);
       side.position.set(0, 1.245, -0.045); side.scale.set(1.02, 0.78, 1); grp.add(side);
+    } else if (o.hairStyle === 3) { // 绮梦: 长发披肩 (后披 + 两侧垂发, 与荷官发型同管线但配红裙区分)
+      var backHair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), hairMat);
+      backHair.position.set(0, 1.02, -0.09); backHair.scale.set(0.95, 1.7, 0.5); grp.add(backHair);
+      [-1, 1].forEach(function (s) {
+        var strand = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), hairMat);
+        strand.position.set(0.145 * s, 1.06, 0.02); strand.scale.set(0.7, 2.1, 0.7); grp.add(strand);
+      });
     }
     // 坐姿腿部示意: 大腿前伸 (多被桌体遮挡, 只露膝部轮廓)
-    var legMat = stdMat('leg' + role, { color: role === 'gaojin' ? 0x2b2b30 : 0x23272e, roughness: 0.8 });
+    var legMat = stdMat('leg' + role, { color: o.legColor || (role === 'gaojin' ? 0x2b2b30 : 0x23272e), roughness: 0.8 }); // 三叔: 蓝大裤衩色
     [-1, 1].forEach(function (s) {
       var thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, 0.42, 8), legMat);
       thigh.position.set(0.11 * s, 0.5, 0.22); thigh.rotation.x = Math.PI / 2 - 0.12; grp.add(thigh);
@@ -1004,6 +1059,7 @@
         fig.userData.phase = slot * 1.37;
         fig.userData.curLean = 0;
         fig.userData.slot = slot;
+        fig.userData.role = p.role; // v1.8: 供冒烟断言新角色渲染
         var dx = tb.center.x - sp.x, dz = tb.center.z - sp.z;
         var dl = Math.sqrt(dx * dx + dz * dz) || 1;
         fig.userData.leanDir = { x: dx / dl, z: dz / dl };
@@ -1054,6 +1110,7 @@
         var revealed = p.hole && p.hole[idx];
         var mine = p.id === myId;
         var myCard = mine && view.me && view.me.hole ? view.me.hole[idx] : null;
+        if (myCard && myCard.masked) myCard = null; // v1.9 发功蒙眼: 本人被遮蔽的底牌在 3D 里同步显示牌背
         var show = p.holeCount > idx && (!p.folded || revealed || mine);
         mesh.visible = !!show;
         if (!show) continue;
@@ -1468,7 +1525,8 @@
       eye: fpEye ? { x: fpEye.x, y: fpEye.y, z: fpEye.z } : null,
       titleVisible: tb ? tb.title.visible : null,
       myChairVisible: tb && tb.rt.mySlot >= 0 ? tb.chairs[tb.rt.mySlot % tb.cfg.seats].visible : null,
-      emotes: emotes
+      emotes: emotes,
+      figRoles: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.role; }) : [] // v1.8: 当前桌化身角色列表 (冒烟断言用)
     };
   }
 

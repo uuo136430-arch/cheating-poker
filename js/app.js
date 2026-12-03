@@ -10,7 +10,8 @@
     { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x23202b, dressCss: '#2a2438', hair: 0x14100c, hairStyle: 2 } }
   ];
   var AI_NAMES = ['阿强', '老K', '小辣椒', '陈先生', '豆豆', '铁手'];
-  var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao'];
+  var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao', 'shiyijian', 'chenjincheng', 'qimeng', 'longwu', 'sanshu', 'dajun'];
+  var testAiRoles = null; // 冒烟测试钩子: 指定 AI 角色序列 (正常游玩恒为 null)
 
   var mode = 'solo';               // solo | host | guest
   var pendingTable = null, selSeat = 0, selRole = 'gaojin';
@@ -219,7 +220,7 @@
   function renderRolePicker() {
     $('rolePicker').innerHTML = ROLE_KEYS.map(function (k) {
       var r = E.ROLES[k];
-      var sks = r.skills.map(function (s) { return '· ' + E.SKILLS[s].name + '(' + (E.SKILLS[s].kind === 'defense' ? '防御' : '主动') + '): ' + E.SKILLS[s].desc; }).join('<br>');
+      var sks = r.skills.map(function (s) { return '· ' + E.SKILLS[s].name + '(' + (E.SKILLS[s].kind === 'defense' ? '防御' : (E.SKILLS[s].kind === 'passive' ? '被动' : '主动')) + '): ' + E.SKILLS[s].desc; }).join('<br>');
       return '<div class="roleCard' + (selRole === k ? ' sel' : '') + '" data-role="' + k + '"><b>' + r.name + '</b> <span class="small">' + r.title + '</span><div class="sk">' + sks + '</div></div>';
     }).join('');
     document.querySelectorAll('[data-role]').forEach(function (el) { el.onclick = function () { selRole = el.dataset.role; renderRolePicker(); }; });
@@ -239,7 +240,8 @@
     occ[mySeat] = { name: myName(), role: selRole };
     var aiIdx = 0;
     for (var i = 0; i < myTable.seats; i++) if (i !== mySeat)
-      occ[i] = { name: AI_NAMES[aiIdx % AI_NAMES.length] + '', role: ROLE_KEYS[Math.floor(Math.random() * 3)], ai: true, aiIdx: aiIdx++ };
+      occ[i] = { name: AI_NAMES[aiIdx % AI_NAMES.length] + '', role: (testAiRoles && testAiRoles[aiIdx]) || ROLE_KEYS[Math.floor(Math.random() * ROLE_KEYS.length)], ai: true, aiIdx: aiIdx++ };
+    testAiRoles = null;
     buildSession(occ, 'seat' + mySeat);
     enterTableView();
     startNewHand();
@@ -291,6 +293,8 @@
     } else if (e.phase === 'skill') {
       for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitSkill(id, aiSkill(e, id)); acted = true; break; }
     } else if (e.phase === 'betting' && e.currentActorId && S.ai.has(e.currentActorId)) {
+      var actorP = e.player(e.currentActorId);
+      if (actorP && actorP.pendingChoice) e.submitChoice(actorP.id, aiChoice(e, actorP.id)); // v1.8: AI 先做将计就计待决, 再下注
       e.submitAction(e.currentActorId, aiBet(e, e.currentActorId)); acted = true;
     }
     if (acted) afterEngineChange(); else { renderGame(); if (mode === 'host') broadcastViews(); }
@@ -302,6 +306,7 @@
   function aiDefense(e, id) { return AI ? AI.aiDefense(E, e, id, Math.random) : false; }
   function aiSkill(e, id) { return AI ? AI.aiSkill(E, e, id, Math.random) : null; }
   function aiBet(e, id) { return AI ? AI.aiBet(E, e, id, Math.random) : { type: 'check' }; }
+  function aiChoice(e, id) { return AI && AI.aiChoice ? AI.aiChoice(E, e, id, Math.random) : true; }
 
   /* ================= 联机: 房主 ================= */
   function createRoom(table) {
@@ -383,7 +388,7 @@
     if (Object.keys(occ).length < 2 && !$('chkAIFill').checked) { alert('至少需要 2 名玩家(或勾选 AI 补位)'); return; }
     if ($('chkAIFill').checked) {
       var aiIdx = 0;
-      for (var i = 0; i < myTable.seats; i++) if (!occ[i]) occ[i] = { name: AI_NAMES[aiIdx++ % AI_NAMES.length], role: ROLE_KEYS[ri(3)], ai: true };
+      for (var i = 0; i < myTable.seats; i++) if (!occ[i]) occ[i] = { name: AI_NAMES[aiIdx++ % AI_NAMES.length], role: ROLE_KEYS[ri(ROLE_KEYS.length)], ai: true };
     }
     if (!S) buildSession(occ, 'seat' + mySeat);
     else { // 后续手: 保持原引擎与筹码; 新加入的客人下一手起以 AI 位/观战处理(原型简化)
@@ -435,6 +440,7 @@
     var e = S.engine, ok = false;
     if (kind === 'defense') ok = e.submitDefense(pid, !!payload);
     else if (kind === 'skill') ok = e.submitSkill(pid, payload || null);
+    else if (kind === 'choice') ok = e.submitChoice(pid, !!(payload && payload.keep)); // v1.8 将计就计待决 (联机走现有动作通道)
     else if (kind === 'bet') ok = e.submitAction(pid, payload);
     if (ok !== false) afterEngineChange();
     else { renderGame(); if (mode === 'host') broadcastViews(); }
@@ -502,7 +508,7 @@
   };
 
   function cardHtml(c, back) {
-    if (back) return '<div class="card back">X</div>';
+    if (back || (c && c.masked)) return '<div class="card back">X</div>'; // v1.9: 被发功蒙眼遮蔽的底牌显示为牌背
     if (!c) return '<div class="card empty">.</div>';
     var red = c.suit === 'h' || c.suit === 'd';
     var suit = { s: '♠', h: '♥', d: '♦', c: '♣' }[c.suit];
@@ -590,7 +596,10 @@
         else if ((m = line.match(/你用「听声辨点」得知: (.+?) 的一张底牌/))) Casino3D.fxHighlight(tid, 'hole', slotOf[m[1]], 0);
         else if (line.includes('对你使用了「听声辨点」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
         else if (line.includes('你用「透视眼」看到下一张公共牌')) Casino3D.fxHighlight(tid, view.board.length < 5 ? 'board' : 'deck', 0, view.board.length);
+        else if (line.includes('表演「魔术换景」')) Casino3D.fxHighlight(tid, 'board', 0, Math.max(0, view.board.length - 1));
         else if (line.includes('你用「搓牌变牌」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
+        else if ((m = line.match(/你用「发功蒙眼」遮蔽了 (.+?) 的一张底牌/))) Casino3D.fxHighlight(tid, 'hole', slotOf[m[1]], 0);
+        else if ((m = line.match(/你用「催眠术」扰乱了 (.+?) 的心智/))) Casino3D.fxHighlight(tid, 'hole', slotOf[m[1]], 0);
         else if (line.includes('你使用了「飞牌换底」')) Casino3D.fxRedraw(tid, mySlot);
       } catch (err) {}
     });
@@ -601,8 +610,13 @@
     view.players.forEach(function (p) { names[p.id] = p.name; });
     if (!view.me.intel.length) { $('intelList').textContent = '暂无情报'; return; }
     $('intelList').innerHTML = view.me.intel.map(function (it) {
-      if (it.kind === 'listen') return '👂 听声: ' + (names[it.targetId] || '') + ' 一张底牌点数=' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + '(' + ['翻前', '翻牌', '转牌'][it.street] + (it.stale ? ',已过期' : '') + ')';
-      if (it.kind === 'peek') return '👁 透视: 下一张公共牌是 ' + it.card + '(' + ['翻前', '翻牌', '转牌'][it.street] + ')';
+      var st = '(' + ['翻前', '翻牌', '转牌'][it.street] + (it.stale ? ',已过期' : '') + (it.delayed ? ',延迟送达' : '') + ')';
+      if (it.kind === 'listen') return '👂 听声: ' + (names[it.targetId] || '') + ' 一张底牌点数=' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + st;
+      if (it.kind === 'markeye') return '🏷 记号: ' + (names[it.targetId] || '') + ' 一张底牌花色=' + ({ s: '♠', h: '♥', d: '♦', c: '♣' }[it.suit] || it.suit) + st;
+      if (it.kind === 'peek') return '👁 透视: 下一张公共牌是 ' + it.card + st;
+      if (it.kind === 'prophecy') return '🔮 预言: 你标记的' + (it.pos === 'river' ? '河牌' : '转牌') + '位置的牌是 ' + it.card + '(标记的是这张牌本身)' + st;
+      if (it.kind === 'observe') return '👀 观察: ' + (names[it.targetId] || '') + ' 本手已用技能: ' + (it.skills && it.skills.length ? it.skills.map(function (k) { return E.SKILLS[k] ? E.SKILLS[k].name : k; }).join('、') : '暂无') + st;
+      if (it.kind === 'eavesdrop') return '👂 耳听八方: 本街弃牌中最大的一张是 ' + it.card + st;
       if (it.kind === 'warning') return '⚠ 预警: ' + (names[it.fromId] || '') + ' 对我使用了「' + E.SKILLS[it.skill].name + '」';
       return '';
     }).join('<br>');
@@ -617,7 +631,11 @@
     if (view.phase === 'defense') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>防御预置</h4><p class="small">已提交,等待其他玩家…</p>'; return; }
       var def = me.skills.find(function (s) { return s.kind === 'defense'; });
-      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' + (def && !def.used
+      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' + (!def
+        ? '<p class="small">你没有预置型防御技能——「狗屎运」是被动防御,全手自动生效,不需要预置。</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>'
+        : def && def.sealed
+        ? '<p class="small">你的防御技能「' + def.name + '」已被「飞针封穴」封印,本手内不可预置</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>'
+        : def && !def.used
         ? '<p>' + def.name + ': ' + def.desc + '</p><p class="small">注意: 防御和其它技能一样每手限用 1 次——这一街预置了,后面几街就不能再预置(哪怕没被触发)。</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>'
         : '<p class="small">本手防御技能已预置过(每手 1 次),后续街道不能再预置</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>');
       var y = $('btnDefYes'); if (y) y.onclick = function () { myAction('defense', true); };
@@ -627,11 +645,19 @@
     if (view.phase === 'skill') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>技能提交</h4><p class="small">已提交,等待统一结算…</p>'; return; }
       var actives = me.skills.filter(function (s) { return s.kind === 'active'; });
+      var passives = me.skills.filter(function (s) { return s.kind === 'passive'; });
       var opps = view.players.filter(function (p) { return p.id !== myId && !p.folded; });
+      var inHand = view.players.filter(function (p) { return !p.folded; }).length;
       var html = '<h4>② 技能提交(秘密,同时提交后分层结算)</h4><div class="skillBtns">';
+      passives.forEach(function (s) {
+        html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">(被动,自动生效,无需提交' + (s.sealed ? ';且被动技能不可被封印' : '') + ')</span><div class="desc">' + s.desc + '</div></div>';
+      });
       actives.forEach(function (s) {
         if (s.used) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">本手已使用(每手 1 次)</span></div>'; return; }
-        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
+        if (s.sealed) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">已被「飞针封穴」封印,本手内不可用</span></div>'; return; }
+        if (s.key === 'borrowknife' && inHand < 3) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">需 3 人及以上对局才能使用(当前在局 ' + inHand + ' 人)</span></div>'; return; }
+        if (s.key === 'recycle' && !(me.discardPool && me.discardPool.length)) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">弃牌堆为空,本街不可用(有人弃牌或公共牌被换下后才有货)</span></div>'; return; }
+        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps, view) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
       });
       html += '<button id="btnSkillPass">本阶段不使用技能</button></div>';
       panel.innerHTML = html;
@@ -641,6 +667,15 @@
     }
     if (view.phase === 'betting') {
       if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>' + (me.canAccuse ? '<p class="small">你有出千证据,将在轮到你时可指控</p>' : ''); return; }
+      // v1.8 将计就计待决: 先二选一, 选完才能下注 (弃牌=默认保留)
+      if (me.pendingChoice) {
+        panel.innerHTML = '<h4>③ 将计就计 · 待决选择</h4><p>你预置的「将计就计」已触发: 换牌已经发生。在你下注之前,选择保留换来的牌,还是换回自己的原牌——<b>只有你自己知道这个选择</b>,对方不会收到任何提示。不选直接弃牌则默认保留。</p>' +
+          '<div class="betBtns"><button class="primary" id="btnKeepCard">保留换来的牌</button><button id="btnSwapBack">换回原牌</button><button id="btnFold2">弃牌(默认保留)</button></div>';
+        $('btnKeepCard').onclick = function () { myAction('choice', { keep: true }); };
+        $('btnSwapBack').onclick = function () { myAction('choice', { keep: false }); };
+        $('btnFold2').onclick = function () { myAction('bet', { type: 'fold' }); };
+        return;
+      }
       var call = me.callAmount;
       var meP2 = view.players.find(function (p) { return p.id === myId; });
       var allinTo = (meP2 ? meP2.streetBet : 0) + me.chips; // 全下到的总注额 (筹码), 文案按 BB 显示
@@ -664,11 +699,34 @@
     if (view.phase === 'complete') { panel.innerHTML = '<h4>本手结束</h4><p class="small">' + esc(view.result ? view.result.message : '') + '</p>'; return; }
     panel.innerHTML = '<h4>等待开始</h4><p class="small">点上方「开始对局」发牌</p>';
   }
-  function skillParamsHtml(key, opps) {
+  function skillParamsHtml(key, opps, view) {
     var slotSel = function (id) { return '<select id="' + id + '"><option value="0">底牌1</option><option value="1">底牌2</option></select>'; };
     var tgtSel = function (id) { return '<select id="' + id + '">' + opps.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + '</option>'; }).join('') + '</select>'; };
     if (key === 'listen') return '目标 ' + tgtSel('p-target') + ' ' + slotSel('p-slot');
+    if (key === 'markeye') return '目标 ' + tgtSel('p-target') + ' ' + slotSel('p-slot') + ' <span class="small">(只看花色,对方无提示)</span>';
+    if (key === 'observe') return '目标 ' + tgtSel('p-target') + ' <span class="small">(看他本手已用过的技能清单)</span>';
     if (key === 'swap') return '我的 ' + slotSel('p-myslot') + ' 与 ' + tgtSel('p-target') + ' 的 ' + slotSel('p-tslot') + ' 交换';
+    if (key === 'borrowknife') return '让 ' + tgtSel('p-target') + ' 的 ' + slotSel('p-slot') + ' 与 ' + tgtSel('p-target2') + ' 的 ' + slotSel('p-slot2') + ' 互换';
+    if (key === 'dreamfog') return '目标 ' + tgtSel('p-target') + ' <span class="small">(延迟他本街的情报)</span>';
+    if (key === 'hypnosis') return '目标 ' + tgtSel('p-target') + ' <span class="small">(让他本街技能的目标随机偏移,可能偏到你自己)</span>';
+    if (key === 'blindfold') return '目标 ' + tgtSel('p-target') + ' 的 ' + slotSel('p-slot') + ' <span class="small">(本街他看不见这张牌)</span>';
+    if (key === 'recycle') {
+      var pool = (view && view.me && view.me.discardPool) || [];
+      if (!pool.length) return '<span class="small">弃牌堆为空,不可用</span>';
+      return '从弃牌堆选一张放到牌堆顶 <select id="p-recycle">' + pool.map(function (c) { return '<option value="' + c.uid + '">' + esc(c.str) + '</option>'; }).join('') + '</select> <span class="small">(弃牌堆仅你可见)</span>';
+    }
+    if (key === 'deathstare') return '目标 ' + tgtSel('p-target') + ' <span class="small">(公开宣布)</span>';
+    if (key === 'seal') {
+      var first = opps[0];
+      var skOpts = first ? E.ROLES[first.role].skills.map(function (k) { return '<option value="' + k + '">' + E.SKILLS[k].name + (E.SKILLS[k].kind === 'defense' ? '(防御)' : (E.SKILLS[k].kind === 'passive' ? '(被动·不可封)' : '')) + '</option>'; }).join('') : '';
+      return '目标 ' + tgtSel('p-target') + ' 封印其技能 <select id="p-sealskill">' + skOpts + '</select> <span class="small">(公开; 换目标后请按对方角色重选技能)</span>';
+    }
+    if (key === 'boardswap') {
+      var b = (view && view.board) || [];
+      if (!b.length) return '<span class="small">翻前尚无公共牌,本街不可用</span>';
+      return '把公共牌 <select id="p-board">' + b.map(function (c, i) { return '<option value="' + i + '">第' + (i + 1) + '张 ' + esc(c.str) + '</option>'; }).join('') + '</select> 与牌堆顶交换';
+    }
+    if (key === 'prophecy') return '标记 <select id="p-pos"><option value="turn">转牌</option><option value="river" selected>河牌</option></select> 位置的牌 <span class="small">(标记的是牌本身)</span>';
     if (key === 'forge') {
       var ranks = '';
       for (var r = 2; r <= 14; r++) ranks += '<option value="' + r + '">' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[r] || r) + '</option>';
@@ -680,7 +738,14 @@
   function submitSkillFromPanel(key) {
     var v = function (id) { var el = $(id); return el ? el.value : null; };
     var skill = { type: key };
-    if (key === 'listen') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); }
+    if (key === 'listen' || key === 'markeye') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); }
+    if (key === 'observe' || key === 'dreamfog' || key === 'deathstare' || key === 'hypnosis') { skill.targetId = v('p-target'); }
+    if (key === 'blindfold') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); }
+    if (key === 'recycle') { skill.cardUid = +v('p-recycle'); }
+    if (key === 'seal') { skill.targetId = v('p-target'); skill.skillKey = v('p-sealskill'); }
+    if (key === 'borrowknife') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); skill.target2Id = v('p-target2'); skill.slot2 = +v('p-slot2'); }
+    if (key === 'boardswap') { skill.boardIdx = +v('p-board'); }
+    if (key === 'prophecy') { skill.pos = v('p-pos'); }
     if (key === 'swap') { skill.mySlot = +v('p-myslot'); skill.targetId = v('p-target'); skill.targetSlot = +v('p-tslot'); }
     if (key === 'forge') { skill.slot = +v('p-slot'); skill.newRank = +v('p-rank'); }
     if (key === 'redraw') { skill.slot = +v('p-slot'); }
@@ -734,7 +799,7 @@
 
   /* 冒烟测试钩子 (不影响正常游玩): 供 test/smoke.test.js 驱动入座/离桌并读回视图 */
   window.__AppTest = {
-    sit: function (tid) { var t = tableById(tid); if (!t) return false; openSit(t, 'solo'); $('btnConfirmSit').onclick(); return true; },
+    sit: function (tid, role, aiRoles) { var t = tableById(tid); if (!t) return false; openSit(t, 'solo'); if (role) selRole = role; if (aiRoles) testAiRoles = aiRoles; $('btnConfirmSit').onclick(); return true; },
     leave: function () { $('btnLeave').onclick(); },
     view: function () { return lastView; },
     state: function () { return { mode: mode, table: myTable ? myTable.id : null, seat: mySeat, threeOK: threeOK }; },
