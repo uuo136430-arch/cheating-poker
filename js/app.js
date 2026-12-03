@@ -382,8 +382,9 @@
       return '<div class="opp' + (view.actorId === p.id ? ' turn' : '') + (p.folded ? ' folded' : '') + '">' +
         '<div class="nm">' + esc(p.name) + ' <span class="mini">' + p.roleName + (p.isButton ? ' · 庄' : '') + '</span></div>' +
         '<div class="cards">' + cards + '</div>' +
-        '<div class="mini">筹码 ' + p.chips + (p.streetBet ? ' · 本轮注 ' + p.streetBet : '') + (p.folded ? ' · 已弃牌' : '') + (p.allin ? ' · 全下' : '') + '</div>' +
-        (p.skillsUsed.length ? '<div class="mini">已用技能: ' + p.skillsUsed.map(function (k) { return E.SKILLS[k].name; }).join('/') + '</div>' : '') + '</div>';
+        // 对手名牌只显示公开信息(昵称/角色/筹码/注额/状态): 技能使用情况是隐藏信息, 绝不在名牌出现;
+        // 自己的已用技能只在下方自己的技能面板里看
+        '<div class="mini">筹码 ' + p.chips + (p.streetBet ? ' · 本轮注 ' + p.streetBet : '') + (p.folded ? ' · 已弃牌' : '') + (p.allin ? ' · 全下' : '') + '</div>' + '</div>';
     }).join('');
     // 自己
     if (view.me) {

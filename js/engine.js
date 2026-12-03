@@ -327,8 +327,8 @@
       shuffleArr(top, this.rand);
       this.deck.push(...top);
       p.skillsUsed['shuffle'] = true;
+      // 只通知使用者本人: 洗牌是秘密技能, 第三方不得从日志/动画得知有人洗过牌
       this.log('你使用了「控牌洗牌」: 牌堆顶3张已重排', pid);
-      this.publicLog(p.name + ' 似乎对牌堆动了手脚(控牌洗牌)');
     }
     _doRedraw(pid, skill) {
       const p = this.player(pid);
@@ -403,7 +403,8 @@
         p.fakeHole = fake;
         this.pendingFakes.push({ attackerId: pid, defenderId: t.id, street: this.street });
         this.streetLocks.add(myKey); this.streetLocks.add(tKey);
-        this.log('你用「瞬间换牌」与 ' + t.name + ' 交换了底牌,你现在的一张牌是 ' + cardStr(fake[mySlot]) + '(假反馈)', pid);
+        // 假反馈文案必须与真实换牌成功的日志逐字同构, 被骗者在揭晓前不得察觉任何差别
+        this.log('你用「瞬间换牌」与 ' + t.name + ' 交换底牌,你换到的牌是 ' + cardStr(fake[mySlot]), pid);
         this.log('你用「暗中反制」秘密抵消了 ' + p.name + ' 的「瞬间换牌」,对方已收到假成功反馈', t.id);
         this._triggerWarning(t, pid, 'swap');
         return;
@@ -717,13 +718,14 @@
         awaiting: [...this.awaiting],
         priority: this.priorityOrder(),
         result: this.result,
+        // 公开信息白名单: 其他玩家对象绝不携带 skillsUsed / defensePreset / defenseUsed /
+        // defenseFired 等任何技能与防御状态 —— 技能秘密提交, 只有本人的 me 里才有自己的技能状态
         players: this.players.map(p => ({
           id: p.id, name: p.name, role: p.role, roleName: ROLES[p.role].name,
           chips: p.chips, streetBet: p.streetBet, totalInvested: p.totalInvested,
           folded: p.folded, allin: p.allin, isButton: this.players[this.buttonIdx] === p,
           holeCount: p.hole.length,
-          hole: (showdown && !p.folded) ? p.hole.map(pub) : null,
-          skillsUsed: Object.keys(p.skillsUsed)
+          hole: (showdown && !p.folded) ? p.hole.map(pub) : null
         })),
         logs: this.logs.filter(l => !l.to || l.to === forId || (Array.isArray(l.to) && l.to.includes(forId))).map(l => l.text)
       };
