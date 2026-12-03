@@ -780,15 +780,28 @@
   }
 
   /* ================= 初始化 ================= */
+  function showDebugBadge(msg) { // 3D 失败时把具体原因显示到页面角标, 便于用户截图定位 (不再静默)
+    var b = $('debugBadge'); if (!b) return;
+    b.textContent = msg; b.classList.remove('hidden');
+  }
+  function fallback3D(reason) {
+    $('casinoFallback').classList.remove('hidden');
+    var p = $('fallbackReason');
+    if (p && reason) p.textContent = '3D 未加载,已切换 2.5D 牌桌视图(不影响对局)。原因: ' + reason;
+    if (reason) showDebugBadge('⚠ 3D 初始化失败: ' + reason);
+  }
   function init3D() {
-    if (!window.Casino3D) { $('casinoFallback').classList.remove('hidden'); return; }
-    try {
-      Casino3D.init($('casinoCanvas'), TABLES, { onTablePick: function (tid) { var t = tableById(tid); if (t && mode !== 'guest') openSit(t, 'solo'); } });
-      threeOK = !!(window.Casino3D.ready && Casino3D.ready());
-      if (!threeOK) $('casinoFallback').classList.remove('hidden');
-    } catch (err) {
-      threeOK = false;
-      $('casinoFallback').classList.remove('hidden');
+    if (!window.Casino3D) { // casino3d.js 未执行或其 THREE 前置检查未通过
+      fallback3D(typeof THREE === 'undefined' ? 'three.js 脚本未能加载' : 'casino3d.js 未能加载');
+    } else {
+      try {
+        Casino3D.init($('casinoCanvas'), TABLES, { onTablePick: function (tid) { var t = tableById(tid); if (t && mode !== 'guest') openSit(t, 'solo'); } });
+        threeOK = !!(window.Casino3D.ready && Casino3D.ready());
+        if (!threeOK) fallback3D('WebGL 渲染器未就绪(设备可能不支持 WebGL)');
+      } catch (err) {
+        threeOK = false;
+        fallback3D('初始化异常: ' + (err && err.message ? err.message : String(err)));
+      }
     }
     document.querySelectorAll('.fbTable').forEach(function (el) { el.onclick = function () { openSit(tableById(el.dataset.table), 'solo'); }; });
   }

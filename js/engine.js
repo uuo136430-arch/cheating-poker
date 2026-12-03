@@ -206,7 +206,7 @@
       this.players.push({
         id: p.id, name: p.name, role: p.role, chips: p.chips != null ? p.chips : 1000,
         hole: [], streetBet: 0, totalInvested: 0, folded: true, allin: false, acted: false,
-        skillsUsed: {}, defensePreset: null, defenseUsed: null, defenseFired: false, intel: [], knownExtra: [],
+        skillsUsed: {}, defensePreset: null, defenseUsed: null, defenseFired: false, defensePresetCount: 0, intel: [], knownExtra: [],
         accuseUsed: false, evidence: null, fakeHole: null, isAI: !!p.isAI,
         // v1.8 新状态: sealed=被飞针封穴的技能(本手); lockedAttackers=被以身挡牌反锁的攻击者(本手, 记在龙五本人身上);
         // staredBy=本街对自己施放死亡凝视的玩家(记在被凝视者身上); foggedBy/foggedStreet=本街梦境干扰来源;
@@ -249,7 +249,7 @@
       for (const p of this.players) {
         p.hole = []; p.streetBet = 0; p.totalInvested = 0;
         p.folded = p.chips <= 0; p.allin = false; p.acted = false;
-        p.skillsUsed = {}; p.defensePreset = null; p.defenseUsed = null; p.defenseFired = false; p.intel = [];
+        p.skillsUsed = {}; p.defensePreset = null; p.defenseUsed = null; p.defenseFired = false; p.defensePresetCount = 0; p.intel = [];
         p.knownExtra = []; p.accuseUsed = false; p.evidence = null; p.fakeHole = null;
         p.sealed = {}; p.lockedAttackers = {}; p.staredBy = {}; p.foggedBy = null; p.foggedStreet = -1;
         p.delayedIntel = []; p.pendingChoice = null;
@@ -319,14 +319,16 @@
         if (p.sealed && p.sealed[defKey]) {
           // v1.8: 防御被飞针封穴封印 (本手) -> 不可预置, 私下提示本人
           this.log('⛔ 你的防御技能「' + SKILLS[defKey].name + '」已被「飞针封穴」封印,本手内不可预置', id);
-        } else if (p.defenseUsed) {
+        } else if (p.defenseUsed || (p.defensePresetCount || 0) >= 1) {
           // 防御与其它技能一样每手只能用一次: 预置过即拒绝再次预置, 并私下提示本人
+          // v1.10 纵深防御: defenseUsed 标记与 defensePresetCount 计数双路校验, 任一命中即拒绝
           this.log('⛔ 防御技能「' + SKILLS[defKey].name + '」每手只能预置一次,你本手已经预置过,不能再次预置', id);
         } else {
           // 预置即视为本手已使用该防御技能(无论本阶段是否被触发), 后续街道不能再预置
           preset = defKey;
           p.defenseUsed = defKey;
           p.skillsUsed[defKey] = true;
+          p.defensePresetCount = (p.defensePresetCount || 0) + 1;
         }
       }
       this.defenseSub[id] = preset;
@@ -336,7 +338,13 @@
       return true;
     }
     _applyDefenses() {
-      for (const p of this.players) { p.defensePreset = this.defenseSub[p.id] || null; p.defenseFired = false; }
+      for (const p of this.players) {
+        const want = this.defenseSub[p.id] || null;
+        // v1.10 安全网: 预置生效必须与「本手已使用」标记和计数自洽 (恰好成功预置过 1 次且标记就是该防御),
+        // 任何状态不一致 (重复预置/计数异常) 一律不予生效, 保证防御每手至多在一街生效
+        p.defensePreset = (want && p.defenseUsed === want && (p.defensePresetCount || 0) === 1) ? want : null;
+        p.defenseFired = false;
+      }
     }
     submitSkill(id, skill) {
       if (this.phase !== 'skill' || !this.awaiting.has(id)) return false;

@@ -107,6 +107,8 @@ input[type=text], input[type=number], select { padding: 6px 8px; border-radius: 
 .skillParams { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .betBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 footer { text-align: center; color: #79808e; font-size: 12px; padding: 14px calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+/* 3D 初始化失败调试角标: 默认隐藏, 失败时由 app.js 填入具体原因并显示 (便于用户截图反馈) */
+#debugBadge { position: fixed; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 99; max-width: 72vw; background: rgba(90,16,24,.92); color: #ffd7db; border: 1px solid #e05252; border-radius: 8px; padding: 6px 10px; font-size: 12px; line-height: 1.5; word-break: break-all; box-shadow: 0 6px 16px rgba(0,0,0,.5); }
 /* 对局 3D 模式: 画布搬进牌桌区; 认牌以 HUD 大牌为准 (v1.2) — 公共牌与我的底牌在 HUD 常驻大尺寸显示,
    3D 桌面牌面只作氛围。DOM 同时承担按钮/面板/日志/金额。 */
 #casinoWrap.inTable { height: 54vh; min-height: 320px; margin: 10px; border-radius: 14px; border: 1px solid rgba(201,162,39,.35); box-shadow: 0 14px 34px rgba(0,0,0,.55); }

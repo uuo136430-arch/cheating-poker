@@ -17,6 +17,7 @@
   if (typeof THREE === 'undefined') { window.Casino3D = null; return; }
 
   var renderer, scene, camera, clock;
+  var onTablePick = function () {}; // init 时由 app 注入; 必须显式声明: 'use strict' 下给未声明变量赋值会抛 ReferenceError, 曾导致真实浏览器 init 必挂而 Node 桩环境不报错
   var tables = {};      // id -> {group, dealer, center, seats, R, rt}
   var tableOrder = [];  // 与 chandLights 对齐的桌 id 顺序
   var avatar, keys = {};
