@@ -23,6 +23,7 @@
   var guestPlayerId = null;
   var lastView = null;
   var driveTimer = null;
+  var defAutoSkipKey = null; // v1.11: 防御阶段无决策时已自动应答的阶段标识 (handIndex:street), 防同一阶段重复发送
   var threeOK = false;             // THREE 初始化成功(对局 3D 可用)
   var fxState = { hand: -1, logCount: 0 }; // 技能特效: 已消费的过滤日志位置
   var wrapHome = null;             // #casinoWrap 在大厅里的原始位置(离桌时还原)
@@ -623,21 +624,55 @@
   }
 
   /* ================= 阶段面板(防御/技能/下注) ================= */
+  /* v1.11: 防御阶段「无可决策项」判定 (与下方防御分支一一对应):
+   *  - 'nodef'  : 没有预置型防御技能 (如三叔: 防御是被动「狗屎运」, 全手自动生效)
+   *  - 'sealed' : 防御技能已被「飞针封穴」封印至本手结束
+   *  - 'used'   : 防御本手已预置过 (每手 1 次, 预置即算使用)
+   * 三种情形都没有真实决策, 不弹面板、不等点「继续」, 由 autoSkipDefense 自动提交「不预置」。
+   * 防御未使用且可用时返回 null, 维持原流程 (预置/不预置二选一, 不许跳过)。 */
+  function defenseSkipReason(me) {
+    var def = me.skills.find(function (s) { return s.kind === 'defense'; });
+    if (!def) return 'nodef';
+    if (def.sealed) return 'sealed';
+    if (def.used) return 'used';
+    return null;
+  }
+  /* 自动跳过只改 app 层流程: 引擎的防御阶段与提交校验不变, 这里只是替玩家发出与手动点
+   * 「继续/不预置」完全相同的提交——单人/房主走 applyAction, 客人走 myAction 自动发给房主。
+   * 同一街只自动应答一次 (defAutoSkipKey), 发送前再复核仍停在同一防御阶段且仍在等我提交。 */
+  function autoSkipDefense(view, myId) {
+    var key = view.handIndex + ':' + view.street;
+    if (defAutoSkipKey === key) return;
+    defAutoSkipKey = key;
+    setTimeout(function () {
+      if (!lastView || lastView.phase !== 'defense') return;
+      if ((lastView.handIndex + ':' + lastView.street) !== key) return;
+      if (!lastView.awaiting || !lastView.awaiting.includes(myId)) return;
+      myAction('defense', false);
+    }, 0);
+  }
   function renderPhasePanel(view, myId) {
     var panel = $('phasePanel');
     var me = view.me;
     if (!me) { panel.innerHTML = ''; return; }
+    if (view.phase !== 'defense') defAutoSkipKey = null; // 离开防御阶段即清自动应答标记, 防跨手/跨街误判重复
     var myTurnWaiting = view.awaiting.includes(myId);
     if (view.phase === 'defense') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>防御预置</h4><p class="small">已提交,等待其他玩家…</p>'; return; }
       var def = me.skills.find(function (s) { return s.kind === 'defense'; });
-      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' + (!def
-        ? '<p class="small">你没有预置型防御技能——「狗屎运」是被动防御,全手自动生效,不需要预置。</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>'
-        : def && def.sealed
-        ? '<p class="small">你的防御技能「' + def.name + '」已被「飞针封穴」封印,本手内不可预置</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>'
-        : def && !def.used
-        ? '<p>' + def.name + ': ' + def.desc + '</p><p class="small">注意: 防御和其它技能一样每手限用 1 次——这一街预置了,后面几街就不能再预置(哪怕没被触发)。</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>'
-        : '<p class="small">本手防御技能已预置过(每手 1 次),后续街道不能再预置</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>');
+      var skipWhy = defenseSkipReason(me);
+      if (skipWhy) {
+        // v1.11: 无可决策项 -> 只显示一行说明, 不渲染任何按钮, 阶段自动流转
+        panel.innerHTML = '<h4>防御预置</h4><p class="small">' + (skipWhy === 'nodef'
+          ? '你没有预置型防御技能(被动防御全手自动生效),本阶段自动跳过…'
+          : skipWhy === 'sealed'
+          ? '你的防御技能「' + def.name + '」已被「飞针封穴」封印,本手内不可预置,本阶段自动跳过…'
+          : '本手防御技能已预置过(每手 1 次),后续街道不能再预置,本阶段自动跳过…') + '</p>';
+        autoSkipDefense(view, myId);
+        return;
+      }
+      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' +
+        '<p>' + def.name + ': ' + def.desc + '</p><p class="small">注意: 防御和其它技能一样每手限用 1 次——这一街预置了,后面几街就不能再预置(哪怕没被触发)。</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>';
       var y = $('btnDefYes'); if (y) y.onclick = function () { myAction('defense', true); };
       $('btnDefNo').onclick = function () { myAction('defense', false); };
       return;
@@ -818,6 +853,8 @@
     state: function () { return { mode: mode, table: myTable ? myTable.id : null, seat: mySeat, threeOK: threeOK }; },
     emote: function (emoteId) { myEmote(emoteId); }, // v1.7: 模拟本人点表情按钮
     showEmoteFor: function (playerId, emoteId) { showEmoteFx(playerId, emoteId); }, // v1.7: 模拟某个玩家(联机同步/AI)发来表情
-    emoteState: function () { return emoteState; } // v1.7: 当前正在显示的表情状态
+    emoteState: function () { return emoteState; }, // v1.7: 当前正在显示的表情状态
+    engine: function () { return S ? S.engine : null; }, // v1.11 冒烟: 读回引擎本体, 以便确定性驱动街道流转
+    refresh: function () { if (S) renderGame(S.engine.getView(S.humanId)); } // v1.11 冒烟: 按引擎当前状态重渲染一帧
   };
 })();
