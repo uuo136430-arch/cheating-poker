@@ -1,0 +1,108 @@
+* { box-sizing: border-box; }
+html { overscroll-behavior: none; }
+body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #101418; color: #e8e6df; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; padding-bottom: env(safe-area-inset-bottom); }
+header#topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; padding: calc(10px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left)); background: linear-gradient(90deg, #1d2b1d, #2e1a2e); border-bottom: 2px solid #c9a227; }
+.logo { font-size: 20px; font-weight: 700; color: #f5d76e; }
+.userbox input { padding: 4px 8px; border-radius: 6px; border: 1px solid #555; background: #222; color: #fff; width: 110px; min-height: 44px; font-size: 16px; }
+.conn { margin-left: 10px; font-size: 12px; color: #9fd49f; }
+.hidden { display: none !important; }
+.panel { background: #1a2027; border: 1px solid #333c46; border-radius: 10px; padding: 12px 14px; margin: 10px; }
+.panel h3, .panel h4 { margin: 4px 0 8px; color: #f5d76e; }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
+.small { font-size: 12px; color: #aab; }
+button { background: #2c3644; color: #fff; border: 1px solid #4a5a70; border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; font-size: 15px; touch-action: manipulation; }
+button:hover:not(:disabled) { background: #3a4a61; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: #8a6d1d; border-color: #c9a227; font-weight: 700; }
+button.danger { background: #6e2434; border-color: #a33; }
+button.accuse { background: #7a1f1f; border-color: #e05252; font-weight: 700; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 12px #e05252; } }
+input[type=text], input[type=number], select { padding: 6px 8px; border-radius: 6px; border: 1px solid #555; background: #222; color: #fff; min-height: 44px; font-size: 16px; /* 16px 防止 iOS Safari 聚焦时自动放大页面 */ }
+
+/* 大厅 */
+#casinoWrap { position: relative; height: 46vh; min-height: 300px; background: radial-gradient(ellipse at center, #274435 0%, #101418 75%); overflow: hidden; touch-action: none; }
+#casinoCanvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.hintBar { position: absolute; left: 10px; bottom: 8px; background: rgba(0,0,0,.55); padding: 5px 10px; border-radius: 6px; font-size: 12px; max-width: calc(100% - 170px); }
+/* 虚拟摇杆: 默认隐藏, 触屏设备(pointer: coarse)或 JS 加 .touch 时显示 */
+#joystick { display: none; position: absolute; left: calc(16px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); width: 124px; height: 148px; z-index: 5; touch-action: none; user-select: none; -webkit-user-select: none; }
+#joystick.touch { display: block; }
+@media (pointer: coarse) { #joystick { display: block; } }
+#joyBase { position: relative; width: 124px; height: 124px; border-radius: 50%; background: rgba(0,0,0,.35); border: 2px solid rgba(255,255,255,.35); }
+#joyKnob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #ffe9a0, #c9a227 70%); border: 2px solid rgba(0,0,0,.35); transform: translate(-50%, -50%); box-shadow: 0 4px 10px rgba(0,0,0,.5); pointer-events: none; }
+.joyHint { text-align: center; font-size: 11px; color: #cfd8dc; margin-top: 4px; text-shadow: 0 1px 3px #000; }
+#casinoFallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.fallbackScene { display: flex; gap: 26px; }
+.fbTable { width: 150px; height: 92px; border-radius: 50%; background: radial-gradient(ellipse at center, #2e7d4f 55%, #5d4028 57%, #3d2b18 100%); display: flex; align-items: center; justify-content: center; font-weight: 700; cursor: pointer; box-shadow: 0 10px 24px rgba(0,0,0,.6); }
+.fbTable:hover { outline: 3px solid #f5d76e; }
+#tableList { display: flex; gap: 12px; flex-wrap: wrap; padding: 0 10px; }
+.tableCard { flex: 1 1 260px; background: #1a2027; border: 1px solid #333c46; border-radius: 12px; padding: 12px; }
+.tableCard h3 { margin: 0 0 6px; color: #f5d76e; }
+.dealerChip { display: inline-flex; align-items: center; gap: 8px; }
+.dealerFace { width: 38px; height: 38px; border-radius: 50%; border: 2px solid #fff3; position: relative; flex: none; }
+.dealerFace::after { content: ""; position: absolute; left: 50%; top: 62%; transform: translateX(-50%); width: 20px; height: 12px; border-radius: 0 0 12px 12px; background: inherit; filter: brightness(1.2); }
+.seatDots { display: flex; gap: 6px; margin: 8px 0; }
+.seatDot { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #666; display: flex; align-items: center; justify-content: center; font-size: 11px; background: #222; }
+.seatDot.taken { background: #8a6d1d; border-color: #c9a227; }
+.roomCode { font-size: 16px; color: #f5d76e; }
+#seatPicker button.sel, .roleCard.sel { outline: 3px solid #f5d76e; }
+.rolePicker { display: flex; gap: 10px; flex-wrap: wrap; }
+.roleCard { flex: 1 1 200px; background: #222b35; border: 1px solid #445; border-radius: 10px; padding: 10px; cursor: pointer; }
+.roleCard b { color: #f5d76e; }
+.roleCard .sk { font-size: 12px; color: #bcc; margin-top: 4px; line-height: 1.5; }
+
+/* 牌桌 */
+#felt { margin: 10px; border-radius: 140px/90px; background: radial-gradient(ellipse at center, #2e7d4f 0%, #256b43 60%, #17452b 100%); border: 14px solid #5d4028; padding: 18px 26px; min-height: 340px; box-shadow: inset 0 0 60px rgba(0,0,0,.5); }
+#dealerBar { text-align: center; margin-bottom: 6px; }
+#dealerBar .dealerFace { display: inline-block; vertical-align: middle; margin-right: 8px; }
+#opponents { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; min-height: 86px; }
+.opp { background: rgba(0,0,0,.35); border: 1px solid #ffffff30; border-radius: 10px; padding: 6px 10px; text-align: center; min-width: 104px; }
+.opp.turn { outline: 3px solid #f5d76e; }
+.opp.folded { opacity: .45; }
+.opp .nm { font-weight: 700; }
+.opp .mini { font-size: 11px; color: #cde; }
+#boardArea { text-align: center; margin: 10px 0; }
+#potInfo { font-size: 18px; color: #f5d76e; font-weight: 700; margin-top: 6px; }
+#streetInfo { font-size: 13px; color: #dff; }
+.cards { display: flex; gap: 8px; justify-content: center; }
+.card { width: 52px; height: 72px; background: #fdfdf8; color: #222; border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 800; font-size: 19px; box-shadow: 0 3px 8px rgba(0,0,0,.45); border: 1px solid #ccc; }
+.card.red { color: #c0272d; }
+.card.back { background: repeating-linear-gradient(45deg, #7a1f2b, #7a1f2b 6px, #932836 6px, #932836 12px); color: transparent; }
+.card.empty { background: rgba(255,255,255,.08); border: 2px dashed #ffffff40; color: transparent; box-shadow: none; }
+.cards.big .card { width: 68px; height: 94px; font-size: 25px; }
+#myArea { text-align: center; margin-top: 8px; }
+#myInfo { margin-top: 6px; font-size: 14px; }
+#resultBanner { margin: 10px auto; max-width: 640px; text-align: center; background: #000a; border: 1px solid #c9a227; color: #f5d76e; padding: 10px; border-radius: 10px; font-size: 16px; }
+#actionPanels { display: flex; gap: 0; flex-wrap: wrap; }
+#actionPanels .panel { flex: 1 1 300px; }
+#logList { height: 180px; overflow-y: auto; font-size: 12.5px; line-height: 1.65; }
+#logList div { border-bottom: 1px dashed #ffffff14; padding: 1px 0; }
+.skillBtns { display: flex; flex-direction: column; gap: 8px; }
+.skillRow { background: #222b35; border: 1px solid #445; border-radius: 8px; padding: 8px; }
+.skillRow b { color: #9fd4ff; }
+.skillRow .desc { font-size: 12px; color: #aab; }
+.skillParams { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.betBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+footer { text-align: center; color: #778; font-size: 12px; padding: 14px calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
+@media (max-width: 640px) { #felt { border-radius: 60px; padding: 12px; } .card { width: 44px; height: 62px; } }
+/* 触屏: 座位点与可点元素加大到手指友好尺寸 */
+@media (pointer: coarse) {
+  .seatDot { width: 36px; height: 36px; font-size: 13px; }
+  .fbTable { min-width: 132px; min-height: 96px; }
+  .roleCard { padding: 14px; }
+}
+/* iPad 竖屏 / 中等宽度: 牌桌与面板不溢出 */
+@media (max-width: 900px) {
+  #casinoWrap { height: 40vh; min-height: 260px; }
+  #felt { border-width: 10px; border-radius: 90px/60px; padding: 14px 14px; min-height: 0; }
+  #actionPanels .panel { flex: 1 1 100%; }
+  #logList { height: 140px; }
+  .tableCard { flex: 1 1 100%; }
+}
+/* iPad 横屏: 大厅画布矮一点, 给桌单留空间 */
+@media (min-width: 901px) and (max-height: 900px) {
+  #casinoWrap { height: 52vh; }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  #casinoWrap { height: 62vh; min-height: 220px; }
+  header#topbar { padding-top: calc(4px + env(safe-area-inset-top)); padding-bottom: 4px; }
+}

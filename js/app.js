@@ -1,0 +1,557 @@
+/* 主应用: 大厅/选桌选座/单人AI/联机房主/联机客人 — 统一用引擎 getView 渲染 */
+(function () {
+  'use strict';
+  var E = window.PokerEngine;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var TABLES = [
+    { id: 't2', name: '双人桌', seats: 2, sb: 10, bb: 20, dealer: { name: '小雅', dress: 0xd6336c, dressCss: '#d6336c', hair: 0x2b1a12, hairStyle: 0 } },
+    { id: 't3', name: '3 人桌', seats: 3, sb: 20, bb: 40, dealer: { name: '安娜', dress: 0x1f6fb2, dressCss: '#1f6fb2', hair: 0xd9a441, hairStyle: 1 } },
+    { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x8a6d1d, dressCss: '#8a6d1d', hair: 0x14100c, hairStyle: 2 } }
+  ];
+  var AI_NAMES = ['阿强', '老K', '小辣椒', '陈先生', '豆豆', '铁手'];
+  var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao'];
+
+  var mode = 'solo';               // solo | host | guest
+  var pendingTable = null, selSeat = 0, selRole = 'gaojin';
+  var mySeat = -1, myTable = null; // 已入座
+  var S = null;                    // 本地会话 {engine, ai:Set, table}
+  var host = null, guest = null;   // Net 对象
+  var hostOccupants = {};          // 房主桌: seat -> {name, role, connKey|null(房主), guest:bool}
+  var guestLobby = null;           // 客人收到的房主桌信息 {tableId, seats:[...]}
+  var guestPlayerId = null;
+  var lastView = null;
+  var driveTimer = null;
+  var animState = { hand: 0, board: 0 };
+
+  function myName() { return ($('nickname').value || '玩家').trim() || '玩家'; }
+  function tableById(id) { return TABLES.find(function (t) { return t.id === id; }); }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  /* ================= 大厅渲染 ================= */
+  function renderLobby() {
+    var html = '';
+    TABLES.forEach(function (t) {
+      var taken = takenSeats(t.id);
+      var dots = '';
+      for (var i = 0; i < t.seats; i++) dots += '<div class="seatDot' + (taken[i] ? ' taken' : '') + '">' + (i + 1) + '</div>';
+      html += '<div class="tableCard"><h3>' + t.name + ' <span class="small">盲注 ' + t.sb + '/' + t.bb + '</span></h3>' +
+        '<div class="dealerChip"><span class="dealerFace" style="background:' + t.dealer.dressCss + '"></span><span>荷官: <b>' + t.dealer.name + '</b> 在线发牌</span></div>' +
+        '<div class="seatDots">' + dots + '</div>' +
+        '<div class="row">' +
+        (mode === 'guest'
+          ? (guestLobby && guestLobby.tableId === t.id ? '<button data-sit="' + t.id + '">入座联机桌</button>' : '<span class="small">等待加入房主的牌桌</span>')
+          : '<button data-sit="' + t.id + '">单人练习入座</button> <button data-host="' + t.id + '">联机开桌(房主)</button>') +
+        '</div></div>';
+    });
+    $('tableList').innerHTML = html;
+    document.querySelectorAll('[data-sit]').forEach(function (b) { b.onclick = function () { openSit(tableById(b.dataset.sit), mode === 'guest' ? 'guest' : 'solo'); }; });
+    document.querySelectorAll('[data-host]').forEach(function (b) { b.onclick = function () { createRoom(tableById(b.dataset.host)); }; });
+  }
+  function takenSeats(tableId) {
+    var taken = {};
+    if (mode === 'host' && myTable && myTable.id === tableId) Object.keys(hostOccupants).forEach(function (s) { taken[s] = hostOccupants[s]; });
+    if (mode === 'guest' && guestLobby && guestLobby.tableId === tableId) guestLobby.seats.forEach(function (s) { if (s) taken[s.seat] = s; });
+    return taken;
+  }
+
+  /* ================= 入座面板 ================= */
+  function openSit(table, m) {
+    pendingTable = table; selSeat = 0; selRole = 'gaojin';
+    var taken = takenSeats(table.id);
+    while (taken[selSeat] && selSeat < table.seats) selSeat++;
+    $('sitTitle').textContent = '入座 · ' + table.name + '(荷官 ' + table.dealer.name + ')';
+    renderSeatPicker(); renderRolePicker();
+    $('sitPanel').classList.remove('hidden');
+    $('sitPanel').scrollIntoView({ behavior: 'smooth' });
+    if (window.Casino3D) Casino3D.walkTo(table.id);
+  }
+  function renderSeatPicker() {
+    var taken = takenSeats(pendingTable.id), html = '';
+    for (var i = 0; i < pendingTable.seats; i++)
+      html += '<button data-seat="' + i + '" ' + (taken[i] ? 'disabled' : '') + ' class="' + (selSeat === i ? 'sel' : '') + '">' + (i + 1) + ' 号位' + (taken[i] ? '(有人)' : '') + '</button>';
+    $('seatPicker').innerHTML = html;
+    document.querySelectorAll('[data-seat]').forEach(function (b) { b.onclick = function () { selSeat = +b.dataset.seat; renderSeatPicker(); }; });
+  }
+  function renderRolePicker() {
+    $('rolePicker').innerHTML = ROLE_KEYS.map(function (k) {
+      var r = E.ROLES[k];
+      var sks = r.skills.map(function (s) { return '· ' + E.SKILLS[s].name + '(' + (E.SKILLS[s].kind === 'defense' ? '防御' : '主动') + '): ' + E.SKILLS[s].desc; }).join('<br>');
+      return '<div class="roleCard' + (selRole === k ? ' sel' : '') + '" data-role="' + k + '"><b>' + r.name + '</b> <span class="small">' + r.title + '</span><div class="sk">' + sks + '</div></div>';
+    }).join('');
+    document.querySelectorAll('[data-role]').forEach(function (el) { el.onclick = function () { selRole = el.dataset.role; renderRolePicker(); }; });
+  }
+  $('btnCancelSit').onclick = function () { $('sitPanel').classList.add('hidden'); };
+  $('btnConfirmSit').onclick = function () {
+    $('sitPanel').classList.add('hidden');
+    if (mode === 'guest') { guestSit(); return; }
+    if (mode === 'host' && host) { hostSit(); return; }
+    soloSit();
+  };
+
+  /* ================= 单人模式 ================= */
+  function soloSit() {
+    myTable = pendingTable; mySeat = selSeat;
+    var occ = {};
+    occ[mySeat] = { name: myName(), role: selRole };
+    var aiIdx = 0;
+    for (var i = 0; i < myTable.seats; i++) if (i !== mySeat)
+      occ[i] = { name: AI_NAMES[aiIdx % AI_NAMES.length] + '', role: ROLE_KEYS[Math.floor(Math.random() * 3)], ai: true, aiIdx: aiIdx++ };
+    buildSession(occ, 'seat' + mySeat);
+    enterTableView();
+    startNewHand();
+  }
+
+  /* ================= 会话/引擎 ================= */
+  function buildSession(occ, humanId) {
+    var eng = new E.Engine({ seed: (Date.now() % 100000) + Math.floor(Math.random() * 1000), smallBlind: myTable.sb, bigBlind: myTable.bb });
+    var ai = new Set();
+    for (var i = 0; i < myTable.seats; i++) {
+      var o = occ[i];
+      if (!o) continue;
+      eng.addPlayer({ id: 'seat' + i, name: o.name, role: o.role, chips: 1000 });
+      if (o.ai) ai.add('seat' + i);
+    }
+    S = { engine: eng, ai: ai, humanId: humanId };
+  }
+  function startNewHand() {
+    if (!S) return;
+    var e = S.engine;
+    var withChips = e.players.filter(function (p) { return p.chips > 0; });
+    if (withChips.length < 2) e.players.forEach(function (p) { p.chips = 1000; }); // 娱乐补给
+    e.startHand();
+    afterEngineChange();
+  }
+  function afterEngineChange() {
+    renderGame();
+    if (mode === 'host') broadcastViews();
+    scheduleDrive();
+  }
+  function needsAI() {
+    if (!S) return false;
+    var e = S.engine;
+    if (e.phase === 'defense' || e.phase === 'skill') return [...e.awaiting].some(function (id) { return S.ai.has(id); });
+    if (e.phase === 'betting') return e.currentActorId && S.ai.has(e.currentActorId);
+    return false;
+  }
+  function scheduleDrive() {
+    if (driveTimer || !needsAI()) return;
+    driveTimer = setTimeout(function () { driveTimer = null; stepAI(); }, 600);
+  }
+  function stepAI() {
+    if (!S) return;
+    var e = S.engine, acted = false;
+    if (e.phase === 'defense') {
+      for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitDefense(id, aiDefense(e, id)); acted = true; break; }
+    } else if (e.phase === 'skill') {
+      for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitSkill(id, aiSkill(e, id)); acted = true; break; }
+    } else if (e.phase === 'betting' && e.currentActorId && S.ai.has(e.currentActorId)) {
+      e.submitAction(e.currentActorId, aiBet(e, e.currentActorId)); acted = true;
+    }
+    if (acted) afterEngineChange(); else { renderGame(); if (mode === 'host') broadcastViews(); }
+  }
+
+  /* ================= AI 策略(简单) ================= */
+  function ri(n) { return Math.floor(Math.random() * n); }
+  function aiDefense(e, id) {
+    var p = e.player(id);
+    var def = E.ROLES[p.role].skills.find(function (s) { return E.SKILLS[s].kind === 'defense'; });
+    return !!(def && !p.skillsUsed[def] && Math.random() < 0.55);
+  }
+  function aiSkill(e, id) {
+    var p = e.player(id);
+    var opps = e.activePlayers().filter(function (x) { return x.id !== id; });
+    if (!opps.length) return null;
+    if (p.role === 'gaojin') {
+      if (!p.skillsUsed.listen && Math.random() < 0.6) return { type: 'listen', targetId: opps[ri(opps.length)].id, slot: ri(2) };
+      if (!p.skillsUsed.swap && Math.random() < 0.45) return { type: 'swap', mySlot: ri(2), targetId: opps[ri(opps.length)].id, targetSlot: ri(2) };
+    } else if (p.role === 'axing') {
+      if (!p.skillsUsed.peek && Math.random() < 0.55) return { type: 'peek' };
+      if (!p.skillsUsed.forge && Math.random() < 0.6) {
+        var s = p.hole[0].rank <= p.hole[1].rank ? 0 : 1, o = 1 - s;
+        if (p.hole[s].rank <= 10) return { type: 'forge', slot: s, newRank: p.hole[s].suit !== p.hole[o].suit ? p.hole[o].rank : 14 };
+      }
+    } else if (p.role === 'xiaodao') {
+      if (!p.skillsUsed.shuffle && Math.random() < 0.4) return { type: 'shuffle' };
+      if (!p.skillsUsed.redraw && Math.random() < 0.6) {
+        var s2 = p.hole[0].rank <= p.hole[1].rank ? 0 : 1;
+        if (p.hole[s2].rank <= 6) return { type: 'redraw', slot: s2 };
+      }
+    }
+    return null;
+  }
+  function estimateStrength(e, p) {
+    if (!e.board.length) {
+      var r1 = p.hole[0].rank, r2 = p.hole[1].rank;
+      var s = (Math.max(r1, r2) / 14) * 0.35 + (Math.min(r1, r2) / 14) * 0.15;
+      if (r1 === r2) s += 0.35;
+      if (p.hole[0].suit === p.hole[1].suit) s += 0.05;
+      return Math.min(1, s);
+    }
+    var sc = E.evaluate7([...p.hole, ...e.board]);
+    return [0.28, 0.45, 0.56, 0.66, 0.73, 0.8, 0.88, 0.94, 0.99][sc[0]];
+  }
+  function aiBet(e, id) {
+    var p = e.player(id);
+    if (p.evidence && !p.accuseUsed && Math.random() < 0.7) return { type: 'accuse' };
+    var call = e.callAmount(id), str = estimateStrength(e, p);
+    var maxTo = p.streetBet + p.chips;
+    if (call === 0) {
+      if (str > 0.72 && Math.random() < 0.4 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(3), maxTo) };
+      return { type: 'check' };
+    }
+    var potOdds = call / (e.potTotal() + call);
+    if (str < potOdds * 0.8 && call > p.chips * 0.25) return { type: 'fold' };
+    if (str > 0.85 && Math.random() < 0.3 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(2), maxTo) };
+    return { type: 'call' };
+  }
+
+  /* ================= 联机: 房主 ================= */
+  function createRoom(table) {
+    if (!window.Net || !Net.available()) { alert('PeerJS 未加载,联机不可用(可先玩单人模式)'); return; }
+    var code = Net.makeCode();
+    mode = 'host'; myTable = table;
+    hostOccupants = {};
+    host = new Net.Host(code, {
+      onReady: function (c) {
+        $('roomCode').textContent = c;
+        $('roomCodeBox').classList.remove('hidden');
+        $('connStatus').textContent = '联机房主 · 房间 ' + c;
+        openSit(table, 'host');
+      },
+      onError: function (m) { alert(m); },
+      onHello: function (key, msg) {
+        host.conns[key] && host.conns[key].open && host.conns[key].send({ type: 'welcome', tableId: myTable.id, seats: lobbySeats() });
+      },
+      onSit: function (key, msg) {
+        if (hostOccupants[msg.seat] || msg.seat >= myTable.seats) return;
+        hostOccupants[msg.seat] = { name: msg.name, role: msg.role, connKey: key, guest: true };
+        host.bindPlayer(key, 'seat' + msg.seat);
+        host.conns[key].send({ type: 'sitOk', playerId: 'seat' + msg.seat });
+        pushLobbyToGuests();
+        renderLobby();
+        if (S) { /* 已在对局中: 下一手生效 */ }
+        updateWaitInfo();
+      },
+      onAction: function (key, msg) {
+        var pid = host.playerOf(key);
+        if (!pid || !S) return;
+        applyAction(pid, msg.kind, msg.payload);
+      },
+      onLeave: function (key) {
+        var pid = host.playerOf(key);
+        if (pid && S) { S.ai.add(pid); scheduleDrive(); } // 掉线由 AI 接管
+        Object.keys(hostOccupants).forEach(function (s) { if (hostOccupants[s].connKey === key) delete hostOccupants[s]; });
+        pushLobbyToGuests(); updateWaitInfo();
+      }
+    });
+  }
+  function lobbySeats() {
+    var arr = [];
+    Object.keys(hostOccupants).forEach(function (s) { arr.push({ seat: +s, name: hostOccupants[s].name, role: hostOccupants[s].role }); });
+    return arr;
+  }
+  function pushLobbyToGuests() {
+    if (!host) return;
+    Object.keys(host.conns).forEach(function (k) { var c = host.conns[k]; if (c.open) c.send({ type: 'lobby', tableId: myTable.id, seats: lobbySeats() }); });
+  }
+  function hostSit() {
+    mySeat = selSeat;
+    hostOccupants[mySeat] = { name: myName(), role: selRole, connKey: null, guest: false };
+    pushLobbyToGuests();
+    enterTableView();
+    updateWaitInfo();
+  }
+  function updateWaitInfo() {
+    if (mode !== 'host') return;
+    var names = lobbySeats().map(function (s) { return (s.seat + 1) + '号 ' + s.name + '(' + E.ROLES[s.role].name + ')'; }).join('、');
+    $('waitInfo').textContent = '已入座: ' + (names || '暂无') + ' · 凑齐≥2人后点「开始对局」(勾选AI补位可补满空位)';
+  }
+  function broadcastViews() {
+    if (!host || !S) return;
+    Object.keys(hostOccupants).forEach(function (s) {
+      var o = hostOccupants[s];
+      if (o.guest) host.sendTo('seat' + s, { type: 'view', view: S.engine.getView('seat' + s) });
+    });
+  }
+  function hostStart() {
+    var occ = {};
+    Object.keys(hostOccupants).forEach(function (s) { occ[s] = { name: hostOccupants[s].name, role: hostOccupants[s].role, ai: false }; });
+    if (Object.keys(occ).length < 2 && !$('chkAIFill').checked) { alert('至少需要 2 名玩家(或勾选 AI 补位)'); return; }
+    if ($('chkAIFill').checked) {
+      var aiIdx = 0;
+      for (var i = 0; i < myTable.seats; i++) if (!occ[i]) occ[i] = { name: AI_NAMES[aiIdx++ % AI_NAMES.length], role: ROLE_KEYS[ri(3)], ai: true };
+    }
+    if (!S) buildSession(occ, 'seat' + mySeat);
+    else { // 后续手: 保持原引擎与筹码; 新加入的客人下一手起以 AI 位/观战处理(原型简化)
+    }
+    startNewHand();
+  }
+
+  /* ================= 联机: 客人 ================= */
+  $('btnJoinRoom').onclick = function () {
+    var code = ($('joinCode').value || '').trim().toUpperCase();
+    if (!code) { alert('请输入房间码'); return; }
+    if (!window.Net || !Net.available()) { alert('PeerJS 未加载,联机不可用'); return; }
+    $('joinStatus').textContent = '连接中…';
+    guest = new Net.Guest({
+      onOpen: function () { guest.send({ type: 'hello', name: myName() }); },
+      onError: function (m) { $('joinStatus').textContent = m; },
+      onClose: function () { $('joinStatus').textContent = '与房主的连接已断开'; },
+      onMessage: function (msg) {
+        if (msg.type === 'welcome' || msg.type === 'lobby') {
+          guestLobby = { tableId: msg.tableId, seats: msg.seats };
+          mode = 'guest';
+          $('joinStatus').textContent = '已连上房主!请选择下方牌桌入座';
+          $('connStatus').textContent = '联机客人 · 已加入房间';
+          renderLobby();
+        } else if (msg.type === 'sitOk') {
+          guestPlayerId = msg.playerId;
+          enterTableView();
+          $('waitInfo').textContent = '已入座,等待房主开始对局…';
+        } else if (msg.type === 'view') {
+          lastView = msg.view;
+          if ($('tableView').classList.contains('hidden')) enterTableView();
+          renderGame(msg.view);
+        }
+      }
+    });
+    guest.connect(code);
+  };
+  function guestSit() {
+    myTable = pendingTable; mySeat = selSeat;
+    guest.send({ type: 'sit', seat: selSeat, role: selRole, name: myName() });
+    $('waitInfo').textContent = '已发送入座请求…';
+  }
+
+  /* ================= 动作路由 ================= */
+  function applyAction(pid, kind, payload) {
+    if (!S) return;
+    var e = S.engine, ok = false;
+    if (kind === 'defense') ok = e.submitDefense(pid, !!payload);
+    else if (kind === 'skill') ok = e.submitSkill(pid, payload || null);
+    else if (kind === 'bet') ok = e.submitAction(pid, payload);
+    if (ok !== false) afterEngineChange();
+    else { renderGame(); if (mode === 'host') broadcastViews(); }
+    return ok;
+  }
+  function myAction(kind, payload) {
+    if (mode === 'guest') { guest && guest.send({ type: 'action', kind: kind, payload: payload }); return; }
+    applyAction(S ? S.humanId : null, kind, payload);
+  }
+
+  /* ================= 牌桌视图 ================= */
+  function enterTableView() {
+    $('lobbyView').classList.add('hidden');
+    $('tableView').classList.remove('hidden');
+    $('tableInfo').textContent = myTable.name + ' · 盲注 ' + myTable.sb + '/' + myTable.bb + ' · 荷官 ' + myTable.dealer.name;
+    $('dealerBar').innerHTML = '<span class="dealerFace" style="background:' + myTable.dealer.dressCss + '"></span><b>荷官 ' + myTable.dealer.name + '</b> <span class="small">发牌中 · 中立裁判</span>';
+    $('hostControls').classList.toggle('hidden', mode === 'guest');
+    $('btnStartHand').textContent = mode === 'solo' ? '开始对局 / 下一手' : '开始对局 / 下一手(房主)';
+    if (window.Casino3D) Casino3D.setTableView(myTable.id, mySeat);
+    if (mode !== 'guest') renderGame();
+  }
+  $('btnLeave').onclick = function () {
+    if (S && S.engine && S.engine.phase !== 'complete' && S.engine.phase !== 'idle') {
+      // 中途离桌 = 当前手弃牌
+      var me = S.engine.player(S.humanId);
+      if (me && !me.folded && S.engine.phase === 'betting' && S.engine.currentActorId === S.humanId) S.engine.submitAction(S.humanId, { type: 'fold' });
+      if (me) S.ai.add(S.humanId);
+    }
+    if (host) { host.destroy(); host = null; }
+    if (guest) { guest.destroy(); guest = null; }
+    S = null; mode = 'solo'; myTable = null; hostOccupants = {}; guestLobby = null;
+    $('connStatus').textContent = '单人模式';
+    $('roomCodeBox').classList.add('hidden');
+    $('tableView').classList.add('hidden');
+    $('lobbyView').classList.remove('hidden');
+    if (window.Casino3D) Casino3D.setLobbyView();
+    renderLobby();
+  };
+  $('btnStartHand').onclick = function () {
+    if (mode === 'host') hostStart();
+    else if (mode === 'solo') { if (S) startNewHand(); }
+  };
+
+  function cardHtml(c, back) {
+    if (back) return '<div class="card back">X</div>';
+    if (!c) return '<div class="card empty">.</div>';
+    var red = c.suit === 'h' || c.suit === 'd';
+    var suit = { s: '♠', h: '♥', d: '♦', c: '♣' }[c.suit];
+    var rank = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[c.rank] || c.rank;
+    return '<div class="card' + (red ? ' red' : '') + '"><span>' + rank + '</span><span>' + suit + '</span></div>';
+  }
+  function renderGame(view) {
+    if (!view) {
+      if (mode === 'guest') { view = lastView; if (!view) return; }
+      else if (S) view = S.engine.getView(S.humanId);
+      else return;
+    }
+    lastView = view;
+    var myId = mode === 'guest' ? guestPlayerId : (S ? S.humanId : null);
+    // 发牌动画触发
+    if (view.handIndex !== animState.hand || view.board.length > animState.board) {
+      if (window.Casino3D && myTable) Casino3D.dealAnim(myTable.id);
+      animState = { hand: view.handIndex, board: view.board.length };
+    }
+    $('streetInfo').textContent = '第 ' + view.handIndex + ' 手 · ' + view.streetName + ' · 阶段: ' + ({ defense: '防御预置', skill: '技能提交', betting: '下注', complete: '本手结束', idle: '等待开始' }[view.phase] || view.phase);
+    $('potInfo').textContent = '底池 ' + view.pot;
+    var board = view.board.map(function (c) { return cardHtml(c); }).join('');
+    for (var i = view.board.length; i < 5; i++) board += cardHtml(null);
+    $('boardCards').innerHTML = board;
+    // 对手
+    $('opponents').innerHTML = view.players.filter(function (p) { return p.id !== myId; }).map(function (p) {
+      var cards = p.hole ? p.hole.map(function (c) { return cardHtml(c); }).join('') : Array(p.holeCount).fill(cardHtml(null, true)).join('');
+      return '<div class="opp' + (view.actorId === p.id ? ' turn' : '') + (p.folded ? ' folded' : '') + '">' +
+        '<div class="nm">' + esc(p.name) + ' <span class="mini">' + p.roleName + (p.isButton ? ' · 庄' : '') + '</span></div>' +
+        '<div class="cards">' + cards + '</div>' +
+        '<div class="mini">筹码 ' + p.chips + (p.streetBet ? ' · 本轮注 ' + p.streetBet : '') + (p.folded ? ' · 已弃牌' : '') + (p.allin ? ' · 全下' : '') + '</div>' +
+        (p.skillsUsed.length ? '<div class="mini">已用技能: ' + p.skillsUsed.map(function (k) { return E.SKILLS[k].name; }).join('/') + '</div>' : '') + '</div>';
+    }).join('');
+    // 自己
+    if (view.me) {
+      $('myCards').innerHTML = view.me.hole.map(function (c) { return cardHtml(c); }).join('');
+      var meP = view.players.find(function (p) { return p.id === myId; });
+      $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>(' + (meP ? meP.roleName : '') + ') · 筹码 ' + view.me.chips +
+        (meP && meP.streetBet ? ' · 本轮注 ' + meP.streetBet : '') + (view.me.canAccuse ? ' · <span style="color:#ff8080">已掌握出千证据!</span>' : '');
+      renderIntel(view);
+    }
+    // 结果
+    if (view.phase === 'complete' && view.result) {
+      $('resultBanner').classList.remove('hidden');
+      $('resultBanner').textContent = '🏆 ' + view.result.message + (mode !== 'guest' ? ' — 点上方「开始对局 / 下一手」继续' : ' — 等待房主开始下一手');
+    } else $('resultBanner').classList.add('hidden');
+    // 日志
+    $('logList').innerHTML = view.logs.slice(-80).map(function (t) { return '<div>' + esc(t) + '</div>'; }).join('');
+    $('logList').scrollTop = $('logList').scrollHeight;
+    renderPhasePanel(view, myId);
+  }
+  function renderIntel(view) {
+    var names = {};
+    view.players.forEach(function (p) { names[p.id] = p.name; });
+    if (!view.me.intel.length) { $('intelList').textContent = '暂无情报'; return; }
+    $('intelList').innerHTML = view.me.intel.map(function (it) {
+      if (it.kind === 'listen') return '👂 听声: ' + (names[it.targetId] || '') + ' 一张底牌点数=' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + '(' + ['翻前', '翻牌', '转牌'][it.street] + (it.stale ? ',已过期' : '') + ')';
+      if (it.kind === 'peek') return '👁 透视: 下一张公共牌是 ' + it.card + '(' + ['翻前', '翻牌', '转牌'][it.street] + ')';
+      if (it.kind === 'warning') return '⚠ 预警: ' + (names[it.fromId] || '') + ' 对我使用了「' + E.SKILLS[it.skill].name + '」';
+      return '';
+    }).join('<br>');
+  }
+
+  /* ================= 阶段面板(防御/技能/下注) ================= */
+  function renderPhasePanel(view, myId) {
+    var panel = $('phasePanel');
+    var me = view.me;
+    if (!me) { panel.innerHTML = ''; return; }
+    var myTurnWaiting = view.awaiting.includes(myId);
+    if (view.phase === 'defense') {
+      if (!myTurnWaiting) { panel.innerHTML = '<h4>防御预置</h4><p class="small">已提交,等待其他玩家…</p>'; return; }
+      var def = me.skills.find(function (s) { return s.kind === 'defense'; });
+      panel.innerHTML = '<h4>① 防御预置(秘密)</h4>' + (def && !def.used
+        ? '<p>' + def.name + ': ' + def.desc + '</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>'
+        : '<p class="small">本手防御技能已用或无防御技能</p><div class="betBtns"><button class="primary" id="btnDefNo">继续</button></div>');
+      var y = $('btnDefYes'); if (y) y.onclick = function () { myAction('defense', true); };
+      $('btnDefNo').onclick = function () { myAction('defense', false); };
+      return;
+    }
+    if (view.phase === 'skill') {
+      if (!myTurnWaiting) { panel.innerHTML = '<h4>技能提交</h4><p class="small">已提交,等待统一结算…</p>'; return; }
+      var actives = me.skills.filter(function (s) { return s.kind === 'active'; });
+      var opps = view.players.filter(function (p) { return p.id !== myId && !p.folded; });
+      var html = '<h4>② 技能提交(秘密,同时提交后分层结算)</h4><div class="skillBtns">';
+      actives.forEach(function (s) {
+        if (s.used) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">本手已使用</span></div>'; return; }
+        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
+      });
+      html += '<button id="btnSkillPass">本阶段不使用技能</button></div>';
+      panel.innerHTML = html;
+      document.querySelectorAll('[data-use]').forEach(function (b) { b.onclick = function () { submitSkillFromPanel(b.dataset.use); }; });
+      $('btnSkillPass').onclick = function () { myAction('skill', null); };
+      return;
+    }
+    if (view.phase === 'betting') {
+      if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>' + (me.canAccuse ? '<p class="small">你有出千证据,将在轮到你时可指控</p>' : ''); return; }
+      var call = me.callAmount;
+      var html2 = '<h4>③ 你的行动</h4><div class="betBtns">' +
+        (me.canAccuse ? '<button class="accuse" id="btnAccuse">🚨 指控出千!</button>' : '') +
+        '<button id="btnFold">弃牌</button>' +
+        (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + call + '</button>') +
+        '<input type="number" id="raiseAmt" value="' + me.minRaiseTo + '" min="' + me.minRaiseTo + '" step="10" style="width:100px">' +
+        '<button id="btnRaise">加注到</button><button id="btnAllin">全下</button></div>' +
+        '<p class="small">指控不消耗下注动作: 指控后仍可正常下注。跟注额 ' + call + ',最小加注到 ' + me.minRaiseTo + '</p>';
+      panel.innerHTML = html2;
+      $('btnFold').onclick = function () { myAction('bet', { type: 'fold' }); };
+      var ck = $('btnCheck'); if (ck) ck.onclick = function () { myAction('bet', { type: 'check' }); };
+      var ca = $('btnCall'); if (ca) ca.onclick = function () { myAction('bet', { type: 'call' }); };
+      $('btnRaise').onclick = function () { myAction('bet', { type: 'raise', amount: +$('raiseAmt').value }); };
+      $('btnAllin').onclick = function () { myAction('bet', { type: 'allin' }); };
+      var ac = $('btnAccuse'); if (ac) ac.onclick = function () { myAction('bet', { type: 'accuse' }); };
+      return;
+    }
+    if (view.phase === 'complete') { panel.innerHTML = '<h4>本手结束</h4><p class="small">' + esc(view.result ? view.result.message : '') + '</p>'; return; }
+    panel.innerHTML = '<h4>等待开始</h4><p class="small">点上方「开始对局」发牌</p>';
+  }
+  function skillParamsHtml(key, opps) {
+    var slotSel = function (id) { return '<select id="' + id + '"><option value="0">底牌1</option><option value="1">底牌2</option></select>'; };
+    var tgtSel = function (id) { return '<select id="' + id + '">' + opps.map(function (p) { return '<option value="' + p.id + '">' + esc(p.name) + '</option>'; }).join('') + '</select>'; };
+    if (key === 'listen') return '目标 ' + tgtSel('p-target') + ' ' + slotSel('p-slot');
+    if (key === 'swap') return '我的 ' + slotSel('p-myslot') + ' 与 ' + tgtSel('p-target') + ' 的 ' + slotSel('p-tslot') + ' 交换';
+    if (key === 'forge') {
+      var ranks = '';
+      for (var r = 2; r <= 14; r++) ranks += '<option value="' + r + '">' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[r] || r) + '</option>';
+      return slotSel('p-slot') + ' 改点数为 <select id="p-rank">' + ranks + '</select>';
+    }
+    if (key === 'redraw') return '换掉 ' + slotSel('p-slot');
+    return '<span class="small">无参数</span>';
+  }
+  function submitSkillFromPanel(key) {
+    var v = function (id) { var el = $(id); return el ? el.value : null; };
+    var skill = { type: key };
+    if (key === 'listen') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); }
+    if (key === 'swap') { skill.mySlot = +v('p-myslot'); skill.targetId = v('p-target'); skill.targetSlot = +v('p-tslot'); }
+    if (key === 'forge') { skill.slot = +v('p-slot'); skill.newRank = +v('p-rank'); }
+    if (key === 'redraw') { skill.slot = +v('p-slot'); }
+    myAction('skill', skill);
+  }
+
+  /* ================= 虚拟摇杆(iPad/触屏移动) ================= */
+  function initJoystick() {
+    var joy = $('joystick'), base = $('joyBase'), knob = $('joyKnob');
+    if (!joy || !base || !knob) return;
+    // 触屏设备上显示(桌面端保持隐藏,不影响鼠标/键盘)
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) joy.classList.add('touch');
+    var activeId = null, R = 38;
+    function setKnob(dx, dy) { knob.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))'; }
+    function send(dx, dy) { if (window.Casino3D && Casino3D.setJoystick) Casino3D.setJoystick(dx / R, dy / R); }
+    function handle(e) {
+      var r = base.getBoundingClientRect();
+      var dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+      var len = Math.sqrt(dx * dx + dy * dy);
+      if (len > R) { dx = dx / len * R; dy = dy / len * R; }
+      setKnob(dx, dy); send(dx, dy);
+    }
+    function reset() { activeId = null; setKnob(0, 0); send(0, 0); }
+    joy.addEventListener('pointerdown', function (e) {
+      activeId = e.pointerId;
+      try { joy.setPointerCapture(e.pointerId); } catch (err) {}
+      handle(e); e.preventDefault();
+    });
+    joy.addEventListener('pointermove', function (e) { if (activeId === e.pointerId) { handle(e); e.preventDefault(); } });
+    joy.addEventListener('pointerup', function (e) { if (activeId === e.pointerId) reset(); });
+    joy.addEventListener('pointercancel', reset);
+  }
+
+  /* ================= 初始化 ================= */
+  function init3D() {
+    if (!window.Casino3D) { $('casinoFallback').classList.remove('hidden'); return; }
+    try {
+      Casino3D.init($('casinoCanvas'), TABLES, { onTablePick: function (tid) { var t = tableById(tid); if (t && mode !== 'guest') openSit(t, 'solo'); } });
+    } catch (err) {
+      $('casinoFallback').classList.remove('hidden');
+    }
+    document.querySelectorAll('.fbTable').forEach(function (el) { el.onclick = function () { openSit(tableById(el.dataset.table), 'solo'); }; });
+  }
+  renderLobby();
+  initJoystick();
+  init3D();
+})();
