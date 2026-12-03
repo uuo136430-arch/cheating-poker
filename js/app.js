@@ -119,8 +119,9 @@
   function startNewHand() {
     if (!S) return;
     var e = S.engine;
+    if (e.phase !== 'complete' && e.phase !== 'idle') return; // 对局进行中忽略「开始对局」的重复点击 (引擎层也会抛错拦截)
     var withChips = e.players.filter(function (p) { return p.chips > 0; });
-    if (withChips.length < 2) e.players.forEach(function (p) { p.chips = 1000; }); // 娱乐补给
+    if (withChips.length < 2) e.players.forEach(function (p) { if (p.chips <= 0) p.chips = 1000; }); // 娱乐补给: 只补破产玩家, 不再把有筹码玩家的筹码重置成 1000 (v1.4 修复)
     e.startHand();
     afterEngineChange();
   }

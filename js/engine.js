@@ -127,6 +127,7 @@
       this.bigBlind = opts.bigBlind || 20;
       this.players = [];           // 按座位顺序
       this.buttonIdx = -1;
+      this.priorityIdx = -1;       // 技能优先位: 与庄家按钮独立的标记, 每手顺移一格 (v1.4 修复: 原先由 button+handIndex 推导, 1v1 时两者抵消导致优先位永不对调)
       this.handIndex = 0;
       this.phase = 'idle';         // idle|defense|skill|betting|complete
       this.street = 0;             // 0翻前 1翻牌 2转牌 3河牌
@@ -163,9 +164,13 @@
 
     /* ---------- 发牌与开局 ---------- */
     startHand() {
+      // v1.4 修复: 对局进行中禁止重开一手 — 原先无守卫, 中途调用会重置 totalInvested, 已投入底池的筹码凭空消失
+      if (this.phase === 'defense' || this.phase === 'skill' || this.phase === 'betting')
+        throw new Error('上一手尚未结束,不能开始新一手');
       const seated = this.players.filter(p => p.chips > 0);
       if (seated.length < 2) throw new Error('至少需要2名有筹码的玩家');
       this.handIndex++;
+      this.priorityIdx = (this.priorityIdx + 1) % this.players.length;
       this.deck = shuffleArr(makeDeck(), this.rand);
       this.board = [];
       this.result = null;
@@ -274,13 +279,13 @@
       this._pump();
       return true;
     }
-    // 技能优先顺序: 与庄家独立, 每手+每阶段轮转
+    // 技能优先顺序: 优先位与庄家按钮独立, 每手顺移一格, 每阶段再顺移一位
     priorityOrder() {
       const n = this.players.length;
       if (!n) return [];
-      if (this.buttonIdx < 0 || this.handIndex < 1) return this.players.map(p => p.id); // 尚未发牌 (入座未开局时 getView 也要安全)
-      const start = (((this.handIndex - 1) + this.street) % n + n) % n;
-      return this.seatOrderFrom((this.buttonIdx + 1 + start) % n).map(p => p.id);
+      if (this.buttonIdx < 0 || this.handIndex < 1 || this.priorityIdx < 0) return this.players.map(p => p.id); // 尚未发牌 (入座未开局时 getView 也要安全)
+      const start = (((this.priorityIdx + this.street) % n) + n) % n;
+      return this.seatOrderFrom(start).map(p => p.id);
     }
 
     /* ---------- 分层结算 ---------- */
@@ -411,6 +416,10 @@
       }
       // 正常交换
       const tmp = p.hole[mySlot]; p.hole[mySlot] = t.hole[tSlot]; t.hole[tSlot] = tmp;
+      // v1.4 修复: 若交换双方中有人正持有暗中反制的假感知牌面, 把这次真实交换涉及的牌位同步进其假视图,
+      // 否则假视图会停留在旧牌 (被骗者看到的另一张牌与真实牌面不符)。假的那张牌位已被锁定, 不会被本次交换触及。
+      if (p.fakeHole) p.fakeHole[mySlot] = { uid: p.hole[mySlot].uid, rank: p.hole[mySlot].rank, suit: p.hole[mySlot].suit, id: p.hole[mySlot].id };
+      if (t.fakeHole) t.fakeHole[tSlot] = { uid: t.hole[tSlot].uid, rank: t.hole[tSlot].rank, suit: t.hole[tSlot].suit, id: t.hole[tSlot].id };
       p.knownExtra.push({ uid: tmp.uid, cardId: tmp.id });
       t.knownExtra.push({ uid: p.hole[mySlot].uid, cardId: p.hole[mySlot].id });
       p.skillsUsed['swap'] = true;
@@ -529,7 +538,9 @@
         this._pay(p, amt); p.acted = true;
         this.publicLog(p.name + ' 跟注 ' + amt + (p.allin ? '(全下)' : ''));
       } else if (type === 'raise') {
-        let to = Math.floor(action.amount);
+        let to = Math.floor(Number(action.amount));
+        // v1.4 修复: 金额为 NaN/undefined/Infinity 时必须拒绝 — 原先 NaN 比较全为 false 会一路放行, 把筹码与 currentBet 污染成 NaN
+        if (!Number.isFinite(to)) return false;
         const maxTo = p.streetBet + p.chips;
         if (to > maxTo) to = maxTo;
         const minTo = this.minRaiseTo();
@@ -562,6 +573,7 @@
     }
     _pay(p, amt) {
       const pay = Math.min(amt, p.chips);
+      if (!Number.isFinite(pay)) return; // 纵深防御: 非有限金额绝不入账
       p.chips -= pay; p.streetBet += pay; p.totalInvested += pay;
       if (p.chips === 0) p.allin = true;
     }
