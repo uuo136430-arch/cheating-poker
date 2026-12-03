@@ -69,7 +69,7 @@ input[type=text], input[type=number], select { padding: 6px 8px; border-radius: 
 .card.red { color: #c0272d; }
 .card.back { background: repeating-linear-gradient(45deg, #7a1f2b, #7a1f2b 6px, #932836 6px, #932836 12px); color: transparent; }
 .card.empty { background: rgba(255,255,255,.08); border: 2px dashed #ffffff40; color: transparent; box-shadow: none; }
-.cards.big .card { width: 68px; height: 94px; font-size: 25px; }
+.cards.big .card { width: 76px; height: 106px; font-size: 27px; border-radius: 10px; }
 #myArea { text-align: center; margin-top: 8px; }
 #myInfo { margin-top: 6px; font-size: 14px; }
 #resultBanner { margin: 10px auto; max-width: 640px; text-align: center; background: #000a; border: 1px solid #c9a227; color: #f5d76e; padding: 10px; border-radius: 10px; font-size: 16px; }
@@ -84,10 +84,15 @@ input[type=text], input[type=number], select { padding: 6px 8px; border-radius: 
 .skillParams { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .betBtns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 footer { text-align: center; color: #778; font-size: 12px; padding: 14px calc(14px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left)); }
-/* 对局 3D 模式: 画布搬进牌桌区, DOM 只做 HUD(按钮/面板/日志/金额), 牌面全部由 3D 呈现 */
+/* 对局 3D 模式: 画布搬进牌桌区; 认牌以 HUD 大牌为准 (v1.2) — 公共牌与我的底牌在 HUD 常驻大尺寸显示,
+   3D 桌面牌面只作氛围。DOM 同时承担按钮/面板/日志/金额。 */
 #casinoWrap.inTable { height: 54vh; min-height: 320px; margin: 10px; border-radius: 12px; }
+/* 画布入座后, 大厅专属元素一律隐藏 (摇杆/大厅提示是画布的子元素, 会跟着被搬进牌桌区) */
+#casinoWrap.inTable #joystick, #casinoWrap.inTable .hintBar, #casinoWrap.inTable #lobbyHint { display: none !important; }
 #tableView.mode3d #felt { min-height: 0; padding: 10px 18px; border-radius: 24px; }
-#tableView.mode3d #boardCards, #tableView.mode3d #myCards, #tableView.mode3d .opp .cards { display: none; }
+#tableView.mode3d #boardCards .card { width: 58px; height: 80px; font-size: 21px; }
+#tableView.mode3d #myCards .card { width: 84px; height: 116px; font-size: 30px; border: 2px solid #c9a227; }
+#tableView.mode3d .opp .cards { display: none; }
 #tableView.mode3d #opponents { min-height: 0; }
 #tableView.mode3d .opp { min-width: 88px; padding: 4px 8px; }
 @media (max-width: 640px) { #felt { border-radius: 60px; padding: 12px; } .card { width: 44px; height: 62px; } }

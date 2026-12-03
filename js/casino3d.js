@@ -1,8 +1,11 @@
 /* 3D 赌场 (Three.js r128):
- * - 大厅: 3 张牌桌 / 每桌一位美女荷官(几何体拼搭) / 玩家化身走动(键盘+摇杆+点触)
- * - 对局: 入座后全程 3D 牌桌 — 座位视角镜头、荷官发牌飞行动画、对手化身(按角色配色)、
- *   公共牌/底牌 3D 牌面(自己的正面、他人背面、摊牌亮牌)、底池筹码堆、技能特效。
- *   3D 层只消费 app 传入的「已按接收者过滤的视图」, 不自己推断隐藏信息。
+ * - 视角: 玩家本人全程第一人称 — 本地不渲染自己的化身与名牌;
+ *   大厅里摇杆/WASD 按朝向移动、拖动屏幕(或鼠标)环视, 点牌桌自动走过去入座;
+ *   入座后镜头即座位眼位, 看向荷官与桌面。对手与荷官仍是第三人称可见的 3D 形象。
+ * - 大厅: 3 张牌桌 / 每桌一位美女荷官(几何体拼搭)。
+ * - 对局: 入座后全程 3D 牌桌 — 荷官发牌飞行动画、对手化身(按角色配色)、
+ *   公共牌/底牌 3D 牌面(自己的正面放大立起朝向镜头、他人背面、摊牌亮牌)、底池筹码堆、技能特效。
+ *   认牌以 HUD 大牌为准, 3D 牌面是氛围表现。3D 层只消费 app 传入的「已按接收者过滤的视图」, 不自己推断隐藏信息。
  * 若 THREE 未加载或 WebGL 不可用, init 抛错由 app.js 降级到 2.5D 视图。
  */
 (function () {
@@ -16,6 +19,8 @@
   var joyVec = { x: 0, y: 0 };
   var mode = 'lobby';   // lobby | table
   var focusTable = null, focusSeat = 0;
+  var yaw = 0, pitch = -0.04;   // 第一人称大厅朝向 (yaw=0 看向 -Z)
+  var fpEye = null, fpLook = null; // 对局第一人称眼位/视点 (供冒烟断言)
   var flyAnims = [];    // {mesh, from, to, t, dur, temp}
   var onTablePick = null;
   var SKIN = 0xf2c49b;
@@ -23,7 +28,7 @@
   var CHIP_COLORS = [0xd4af37, 0xc0272d, 0x2456a6, 0xe8e6df];
 
   /* ---------------- 通用小部件 ---------------- */
-  function makeLabel(text, color) {
+  function makeLabel(text, color, w, h) {
     var c = document.createElement('canvas'); c.width = 256; c.height = 64;
     var g = c.getContext('2d');
     g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 0, 256, 64);
@@ -31,7 +36,7 @@
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 128, 34);
     var tex = new THREE.CanvasTexture(c);
     var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
-    sp.scale.set(2.4, 0.6, 1);
+    sp.scale.set(w || 2.0, h || 0.5, 1);
     return sp;
   }
 
@@ -39,22 +44,22 @@
   function cardTexture(card) {
     var key = card ? card.id : 'back';
     if (texCache[key]) return texCache[key];
-    var c = document.createElement('canvas'); c.width = 128; c.height = 180;
+    var c = document.createElement('canvas'); c.width = 256; c.height = 384;
     var g = c.getContext('2d');
     if (!card) {
-      g.fillStyle = '#7a1f2b'; g.fillRect(0, 0, 128, 180);
-      g.strokeStyle = '#e8b4ba'; g.lineWidth = 4; g.strokeRect(8, 8, 112, 164);
-      g.fillStyle = '#e8b4ba'; g.font = 'bold 44px serif'; g.textAlign = 'center'; g.fillText('♠', 64, 105);
+      g.fillStyle = '#7a1f2b'; g.fillRect(0, 0, 256, 384);
+      g.strokeStyle = '#e8b4ba'; g.lineWidth = 8; g.strokeRect(16, 16, 224, 352);
+      g.fillStyle = '#e8b4ba'; g.font = 'bold 88px serif'; g.textAlign = 'center'; g.fillText('♠', 128, 224);
     } else {
-      g.fillStyle = '#fdfdf8'; g.fillRect(0, 0, 128, 180);
-      g.strokeStyle = '#bbb'; g.lineWidth = 3; g.strokeRect(3, 3, 122, 174);
+      g.fillStyle = '#fdfdf8'; g.fillRect(0, 0, 256, 384);
+      g.strokeStyle = '#bbb'; g.lineWidth = 6; g.strokeRect(6, 6, 244, 372);
       var red = card.suit === 'h' || card.suit === 'd';
       var suit = { s: '♠', h: '♥', d: '♦', c: '♣' }[card.suit];
       var rank = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[card.rank] || String(card.rank);
       g.fillStyle = red ? '#c0272d' : '#222222';
-      g.font = 'bold 40px sans-serif'; g.textAlign = 'left'; g.fillText(rank, 10, 44);
-      g.font = '34px sans-serif'; g.fillText(suit, 12, 82);
-      g.font = '64px sans-serif'; g.textAlign = 'center'; g.fillText(suit, 64, 140);
+      g.font = 'bold 84px sans-serif'; g.textAlign = 'left'; g.fillText(rank, 20, 92);
+      g.font = '72px sans-serif'; g.fillText(suit, 24, 172);
+      g.font = '150px sans-serif'; g.textAlign = 'center'; g.fillText(suit, 128, 316);
     }
     var tex = new THREE.CanvasTexture(c);
     texCache[key] = tex;
@@ -62,6 +67,7 @@
   }
   function makeCardMesh(card) {
     var grp = new THREE.Group();
+    grp.rotation.order = 'YXZ'; // 先偏航再俯仰: 自己的底牌可立起朝向镜头
     var box = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.016, 0.5),
       new THREE.MeshStandardMaterial({ color: 0xf2f0e6, roughness: 0.5 }));
     grp.add(box);
@@ -110,8 +116,8 @@
       grp.add(pivot);
       return pivot;
     }
-    var label = makeLabel('荷官 ' + cfg.name);
-    label.position.y = 1.55; grp.add(label);
+    var label = makeLabel('荷官 ' + cfg.name, null, 1.7, 0.43);
+    label.position.y = 1.95; grp.add(label); // 抬高并缩小, 与对面玩家名牌错开不重叠
     return { group: grp, armL: arm(-1), armR: arm(1), boost: 0 };
   }
 
@@ -141,13 +147,14 @@
     var base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.45, 0.9, 10),
       new THREE.MeshStandardMaterial({ color: 0x333333 }));
     base.position.y = 0.45; grp.add(base);
-    var seats = [];
+    var seats = [], chairs = [];
     for (var i = 0; i < t.seats; i++) {
       var ang = seatAngle(t.seats, i);
       var sx = Math.cos(ang) * (R + 0.75), sz = Math.sin(ang) * (R + 0.75);
       var chair = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.7, 0.55),
         new THREE.MeshStandardMaterial({ color: 0x7a2436, roughness: 0.8 }));
       chair.position.set(sx, 0.35, sz); grp.add(chair);
+      chairs.push(chair);
       seats.push(new THREE.Vector3(pos.x + sx, 0, pos.z + sz));
     }
     var dealer = makeDealer(t.dealer);
@@ -158,12 +165,12 @@
       new THREE.MeshStandardMaterial({ color: 0x7a1f2b, roughness: 0.6 }));
     deckMesh.position.set(0.55, 1.09, -(R - 0.55));
     grp.add(deckMesh);
-    var title = makeLabel(t.name + ' · 盲注 ' + t.sb + '/' + t.bb, '#ffffff');
-    title.position.set(0, 2.6, 0); title.scale.set(3.4, 0.85, 1); grp.add(title);
+    var title = makeLabel(t.name + ' · 盲注 ' + t.sb + '/' + t.bb, '#ffffff', 2.6, 0.65);
+    title.position.set(0, 2.75, 0); grp.add(title);
     grp.traverse(function (o) { o.userData.tableId = t.id; });
     scene.add(grp);
     tables[t.id] = {
-      group: grp, dealer: dealer, center: pos.clone(), seats: seats, R: R,
+      group: grp, dealer: dealer, center: pos.clone(), seats: seats, chairs: chairs, title: title, R: R,
       deckMesh: deckMesh, cfg: t,
       rt: {
         figGroup: null, figKey: '', cardMeshes: {}, chipGroup: null,
@@ -196,6 +203,21 @@
     flyAnims.push({ mesh: mesh, from: from.clone(), to: to.clone(), t: -(delay || 0), dur: dur || 0.5, temp: !!temp });
   }
 
+  /* 第一人称眼位: 坐在座位上, 眼睛略向桌心内收, 看向桌心桌面 */
+  function applySeatCamera(tb, slot) {
+    var n = tb.cfg.seats;
+    var seat = tb.seats[slot % n];
+    var dir = new THREE.Vector3(seat.x - tb.center.x, 0, seat.z - tb.center.z).normalize();
+    fpEye = new THREE.Vector3(tb.center.x + dir.x * (tb.R + 0.5), 1.45, tb.center.z + dir.z * (tb.R + 0.5));
+    fpLook = new THREE.Vector3(tb.center.x, 0.98, tb.center.z);
+    camera.position.copy(fpEye);
+    camera.lookAt(fpLook);
+    if (avatar) avatar.position.copy(seat); // 化身本体不可见, 仅保留逻辑位置
+    // 自己坐的椅子就在镜头下方/身后, 对局中隐藏, 避免椅背成为遮挡块
+    tb.chairs.forEach(function (ch, i) { ch.visible = i !== (slot % n); });
+    tb.title.visible = false; // 桌名大字只在大厅显示
+  }
+
   /* ---------------- 对局同步: 消费过滤后的视图 ---------------- */
   function syncTable(view, myId) {
     if (!renderer || mode !== 'table' || !focusTable || !view) return;
@@ -217,8 +239,8 @@
         if (p.folded) fig.traverse(function (o) {
           if (o.material) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.4; }
         });
-        var lb = makeLabel(p.name + ' · ' + p.roleName, '#ffffff');
-        lb.position.y = 1.35; fig.add(lb);
+        var lb = makeLabel(p.name + ' · ' + p.roleName, '#ffffff', 1.9, 0.48);
+        lb.position.y = 1.3; fig.add(lb);
         rt.figGroup.add(fig);
       });
       // 行动者光环
@@ -238,15 +260,11 @@
       } else rt.turnRing.visible = false;
     }
 
-    /* --- 我的座位镜头 --- */
+    /* --- 我的座位镜头 (第一人称眼位) --- */
     var mySlot = view.players.findIndex(function (p) { return p.id === myId; });
     if (mySlot >= 0 && mySlot !== rt.mySlot) {
       rt.mySlot = mySlot;
-      var seat = tb.seats[mySlot % n];
-      var dir = new THREE.Vector3(seat.x - tb.center.x, 0, seat.z - tb.center.z).normalize();
-      camera.position.set(tb.center.x + dir.x * (tb.R + 2.4), 2.4, tb.center.z + dir.z * (tb.R + 2.4));
-      camera.lookAt(tb.center.x, 0.95, tb.center.z);
-      if (avatar) avatar.position.copy(seat);
+      applySeatCamera(tb, mySlot);
     }
 
     /* --- 牌面 --- */
@@ -270,11 +288,21 @@
         setCardFace(mesh, revealed ? p.hole[idx] : (mine ? myCard : null));
         mesh.rotation.y = holeRotY(n, slot);
         var target = holePos(tb, slot, idx);
+        if (mine) {
+          // 自己的底牌: 拉到视野正前方近处, 放大并立起朝向镜头 (认牌仍以 HUD 大牌为准)
+          var seatW = tb.seats[slot % n];
+          target.lerp(new THREE.Vector3(seatW.x, target.y, seatW.z), 0.38);
+          target.y = 1.13;
+          mesh.rotation.x = -0.52;
+          mesh.scale.setScalar(1.55);
+        } else {
+          mesh.rotation.x = 0;
+          mesh.scale.setScalar(1);
+        }
         if (newHand && !isFlying(mesh)) {
           flyTo(mesh, deckPos(tb), target, (idx * view.players.length + slot) * 0.13, 0.5);
           tb.dealer.boost = 1;
         } else if (!isFlying(mesh)) mesh.position.copy(target);
-        if (mine) mesh.scale.setScalar(1.18); else mesh.scale.setScalar(1);
       }
     });
     // 公共牌
@@ -383,13 +411,12 @@
     buildTable(tableCfgs[2], new THREE.Vector3(0, 0, 7.5));
     avatar = makeFigure(0x2b6cb0);
     avatar.position.set(0, 0, 1);
-    var avLabel = makeLabel('我', '#9fd4ff'); avLabel.position.y = 1.35; avatar.add(avLabel);
+    avatar.visible = false; // 第一人称: 本地永不渲染自己的化身, 也没有「我」名牌
     scene.add(avatar);
     window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = true; });
     window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
     var ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
-    canvas.addEventListener('pointerdown', function (e) {
-      if (mode !== 'lobby') return; // 对局中不响应大厅点选
+    function doPick(e) {
       var r = canvas.getBoundingClientRect();
       mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1;
       mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
@@ -407,7 +434,31 @@
           return;
         }
       }
+    }
+    // 大厅第一人称环视: 拖动改朝向, 小位移抬手才算点击选桌/点地面
+    var lookDrag = null;
+    canvas.addEventListener('pointerdown', function (e) {
+      if (mode !== 'lobby') return; // 对局中不响应大厅点选/环视
+      lookDrag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
     });
+    canvas.addEventListener('pointermove', function (e) {
+      if (!lookDrag || mode !== 'lobby') return;
+      var dx = e.clientX - lookDrag.x, dy = e.clientY - lookDrag.y;
+      if (Math.abs(e.clientX - lookDrag.sx) + Math.abs(e.clientY - lookDrag.sy) > 6) lookDrag.moved = true;
+      if (lookDrag.moved) {
+        yaw -= dx * 0.005;
+        pitch = Math.max(-0.5, Math.min(0.55, pitch - dy * 0.005));
+        lookDrag.x = e.clientX; lookDrag.y = e.clientY;
+      }
+    });
+    canvas.addEventListener('pointerup', function (e) {
+      if (!lookDrag) return;
+      var wasDrag = lookDrag.moved;
+      lookDrag = null;
+      if (mode !== 'lobby' || wasDrag) return;
+      doPick(e);
+    });
+    canvas.addEventListener('pointercancel', function () { lookDrag = null; });
     resize();
     window.addEventListener('resize', resize);
     animate();
@@ -427,25 +478,42 @@
     var dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
     if (mode === 'lobby') {
       var sp = 5 * dt;
-      if (keys['w'] || keys['arrowup']) avatar.position.z -= sp;
-      if (keys['s'] || keys['arrowdown']) avatar.position.z += sp;
-      if (keys['a'] || keys['arrowleft']) avatar.position.x -= sp;
-      if (keys['d'] || keys['arrowright']) avatar.position.x += sp;
-      if (joyVec.x !== 0 || joyVec.y !== 0) {
-        avatar.position.x += joyVec.x * sp;
-        avatar.position.z += joyVec.y * sp;
+      // 第一人称移动: 前后/平移都以当前朝向 yaw 为基准 (W/摇杆上推 = 向视线方向前进)
+      var fwdIn = ((keys['w'] || keys['arrowup']) ? 1 : 0) - ((keys['s'] || keys['arrowdown']) ? 1 : 0) - joyVec.y;
+      var strIn = ((keys['d'] || keys['arrowright']) ? 1 : 0) - ((keys['a'] || keys['arrowleft']) ? 1 : 0) + joyVec.x;
+      if (fwdIn !== 0 || strIn !== 0) {
+        var fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+        var rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        var mx = fx * fwdIn + rx * strIn, mz = fz * fwdIn + rz * strIn;
+        var ml = Math.sqrt(mx * mx + mz * mz);
+        if (ml > 1) { mx /= ml; mz /= ml; }
+        avatar.position.x += mx * sp;
+        avatar.position.z += mz * sp;
         avatar.userData.target = null;
       }
       var tg = avatar.userData.target;
       if (tg) {
+        // 自动寻路时朝向平滑转向行进方向
+        var dxw = tg.x - avatar.position.x, dzw = tg.z - avatar.position.z;
+        if (Math.sqrt(dxw * dxw + dzw * dzw) > 0.25) {
+          var wantYaw = Math.atan2(-dxw, -dzw);
+          var dyaw = wantYaw - yaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          yaw += dyaw * 0.08;
+        }
         avatar.position.lerp(new THREE.Vector3(tg.x, 0, tg.z), 0.06);
         if (avatar.position.distanceTo(tg) < 0.2) avatar.userData.target = null;
       }
       avatar.position.x = Math.max(-14, Math.min(14, avatar.position.x));
       avatar.position.z = Math.max(-10, Math.min(13, avatar.position.z));
-      var camT = new THREE.Vector3(avatar.position.x, 8.5, avatar.position.z + 10.5);
-      camera.position.lerp(camT, 0.08);
-      camera.lookAt(avatar.position.x, 0.8, avatar.position.z);
+      // 第一人称镜头: 眼睛在化身逻辑位置上方 1.6, 按 yaw/pitch 环视
+      var cp = Math.cos(pitch);
+      camera.position.set(avatar.position.x, 1.6, avatar.position.z);
+      camera.lookAt(
+        avatar.position.x - Math.sin(yaw) * cp,
+        1.6 + Math.sin(pitch),
+        avatar.position.z - Math.cos(yaw) * cp);
     }
     Object.keys(tables).forEach(function (id) {
       var tb = tables[id], d = tb.dealer, rt = tb.rt;
@@ -511,16 +579,14 @@
     mode = 'table'; focusTable = tableId; focusSeat = seatIdx || 0;
     tb.rt.mySlot = -1; // 让 syncTable 按视图里的实际座位重新对镜头
     joyVec.x = 0; joyVec.y = 0;
-    var seat = tb.seats[focusSeat % tb.seats.length];
-    var dir = new THREE.Vector3(seat.x - tb.center.x, 0, seat.z - tb.center.z).normalize();
-    camera.position.set(tb.center.x + dir.x * (tb.R + 2.4), 2.4, tb.center.z + dir.z * (tb.R + 2.4));
-    camera.lookAt(tb.center.x, 0.95, tb.center.z);
-    avatar.position.copy(seat);
+    applySeatCamera(tb, focusSeat);
   }
   function setLobbyView() {
-    mode = 'lobby'; focusTable = null;
+    mode = 'lobby'; focusTable = null; fpEye = null; fpLook = null;
     Object.keys(tables).forEach(function (id) {
-      var rt = tables[id].rt;
+      var tb = tables[id], rt = tb.rt;
+      tb.title.visible = true;
+      tb.chairs.forEach(function (ch) { ch.visible = true; });
       Object.keys(rt.cardMeshes).forEach(function (k) { rt.cardMeshes[k].visible = false; });
       if (rt.figGroup) rt.figGroup.visible = false;
       if (rt.chipGroup) rt.chipGroup.visible = false;
@@ -528,11 +594,24 @@
     });
   }
   function ready() { return !!renderer; }
+  function debugState() {
+    var tb = focusTable ? tables[focusTable] : null;
+    return {
+      mode: mode, focusTable: focusTable,
+      camera: camera ? { x: camera.position.x, y: camera.position.y, z: camera.position.z } : null,
+      avatarVisible: avatar ? avatar.visible : null,
+      mySlot: tb ? tb.rt.mySlot : -1,
+      eye: fpEye ? { x: fpEye.x, y: fpEye.y, z: fpEye.z } : null,
+      titleVisible: tb ? tb.title.visible : null,
+      myChairVisible: tb && tb.rt.mySlot >= 0 ? tb.chairs[tb.rt.mySlot % tb.cfg.seats].visible : null
+    };
+  }
 
   window.Casino3D = {
     init: init, dealAnim: dealAnim, setTableView: setTableView, setLobbyView: setLobbyView,
     walkTo: walkTo, setJoystick: setJoystick, resize: resize, ready: ready,
-    syncTable: syncTable, fxSwap: fxSwap, fxRedraw: fxRedraw, fxShuffle: fxShuffle, fxHighlight: fxHighlight
+    syncTable: syncTable, fxSwap: fxSwap, fxRedraw: fxRedraw, fxShuffle: fxShuffle, fxHighlight: fxHighlight,
+    debugState: debugState
   };
 })();
 

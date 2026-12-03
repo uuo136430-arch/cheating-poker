@@ -277,7 +277,9 @@
     // 技能优先顺序: 与庄家独立, 每手+每阶段轮转
     priorityOrder() {
       const n = this.players.length;
-      const start = ((this.handIndex - 1) + this.street) % n;
+      if (!n) return [];
+      if (this.buttonIdx < 0 || this.handIndex < 1) return this.players.map(p => p.id); // 尚未发牌 (入座未开局时 getView 也要安全)
+      const start = (((this.handIndex - 1) + this.street) % n + n) % n;
       return this.seatOrderFrom((this.buttonIdx + 1 + start) % n).map(p => p.id);
     }
 

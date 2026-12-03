@@ -298,6 +298,9 @@
   function enterTableView() {
     $('lobbyView').classList.add('hidden');
     $('tableView').classList.remove('hidden');
+    // 大厅元素(摇杆/大厅操作提示)只属于大厅: 入座后隐藏, 离桌恢复 (画布会被搬进牌桌区, 必须显式处理)
+    $('joystick').style.display = 'none';
+    $('lobbyHint').style.display = 'none';
     // 把 3D 画布搬进牌桌区: 对局全程 3D 牌桌, DOM 只做 HUD
     if (threeOK) {
       var wrap = $('casinoWrap');
@@ -337,6 +340,8 @@
     }
     $('tableView').classList.add('hidden');
     $('lobbyView').classList.remove('hidden');
+    $('joystick').style.display = '';
+    $('lobbyHint').style.display = '';
     if (window.Casino3D) Casino3D.setLobbyView();
     renderLobby();
   };
@@ -554,4 +559,12 @@
   renderLobby();
   initJoystick();
   init3D();
+
+  /* 冒烟测试钩子 (不影响正常游玩): 供 test/smoke.test.js 驱动入座/离桌并读回视图 */
+  window.__AppTest = {
+    sit: function (tid) { var t = tableById(tid); if (!t) return false; openSit(t, 'solo'); $('btnConfirmSit').onclick(); return true; },
+    leave: function () { $('btnLeave').onclick(); },
+    view: function () { return lastView; },
+    state: function () { return { mode: mode, table: myTable ? myTable.id : null, seat: mySeat, threeOK: threeOK }; }
+  };
 })();
