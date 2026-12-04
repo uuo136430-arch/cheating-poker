@@ -578,6 +578,13 @@
     paintEmoteIcons($('opponents'));
     if (fx) paintEmoteIcons(fx);
   }
+  /* v1.13 技能流光的技能名集合 (与 casino3d 的类别映射同名同口径, 共 27 个) */
+  var AURA_SKILLS = {};
+  ['控牌洗牌', '飞牌换底', '魔术换景', '废牌回收', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方',
+   '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼', '搓牌变牌', '瞬间换牌', '借刀换牌',
+   '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '狗屎运']
+    .forEach(function (s) { AURA_SKILLS[s] = 1; });
+
   /* 技能 3D 特效: 只读本玩家过滤后的日志(view.logs 已按接收者过滤),
      暗反制的假换牌日志只出现在被骗者自己的日志里, 因此假动画也只在他屏幕上播。 */
   function driveFxFromLogs(view, myId) {
@@ -590,6 +597,22 @@
     var fresh = view.logs.slice(fxState.logCount);
     fxState.logCount = view.logs.length;
     fresh.forEach(function (line) {
+      /* v1.13 技能流光: 同一份过滤日志上, 按「技能名 + 可判定发动者」给发动者加类别色光环。
+       * 发动者只认两种句式: 行首「你…」= 本人; 行首「玩家名+动词/的」= 该玩家。
+       * 判定不出就跳过绝不猜 — 第三方在过滤日志里根本看不到的技能, 这里同样不会触发任何特效。
+       * 「瞬间换牌」「飞牌换底」由 fxSwap/fxRedraw 内部自带光环, 此处不重复触发。 */
+      try {
+        var sm = line.match(/「(.+?)」/);
+        if (sm && AURA_SKILLS[sm[1]] && sm[1] !== '瞬间换牌' && sm[1] !== '飞牌换底' && Casino3D.fxAura) {
+          var caster = -1;
+          if (line.indexOf('你') === 0) caster = mySlot;
+          else {
+            var cm = line.match(/^(.+?)(?:用「|使用「|发动「|预置「|表演「|的「)/);
+            if (cm && slotOf[cm[1]] !== undefined) caster = slotOf[cm[1]];
+          }
+          if (caster >= 0) Casino3D.fxAura(tid, caster, sm[1]);
+        }
+      } catch (err2) {}
       try {
         if (line.includes('控牌洗牌')) Casino3D.fxShuffle(tid);
         else if ((m = line.match(/你用「瞬间换牌」与 (.+?) 交换/))) Casino3D.fxSwap(tid, mySlot, slotOf[m[1]]);

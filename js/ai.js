@@ -1,8 +1,37 @@
 /* ============================================================
- * AI 对手策略 (纯 JS, 无依赖): 按角色 + 街道的技能使用策略与下注策略
+ * AI 对手策略 v4 (纯 JS, 无依赖): Monte Carlo 权益驱动的扑克决策 + 完全
+ * 对称的通用技能决策框架
  * UMD: Node 下 module.exports, 浏览器下 window.PokerAI
  * 所有决策函数签名 (E, engine, playerId, rnd): rnd 为 [0,1) 随机源, 便于模拟复现
+ *
+ * 扑克技术 (v2 起, 九人同脑, 本轮未动):
+ * - 权益: 翻前用 Monte Carlo 预生成的 169 类起手牌 × 对手数权益表;
+ *   翻后/有情报时用 Monte Carlo 模拟 (快速 7 张评估器, 排序与引擎 evaluate7
+ *   对拍一致), 并把技能情报并入模拟。对手建模 (跨手公开信息画像) 与范围
+ *   化权益 (equityPro) 全员共享同一实现与同一参数。
+ * - 决策: 综合权益 vs 底池赔率、位置、有效筹码、对手人数、听牌半诈唬、
+ *   对手画像调制、SPR 规划与跟注纪律; 造牌被抓风险折损按「本人名下有造
+ *   牌在局内」这一状态对任何玩家通用生效 (状态驱动, 非角色驱动)。
  * 约束: 严格遵守引擎规则 — 每技能每手一次、每街至多 1 个主动技能、防御预置即本手已用
+ *
+ * 技能决策 (v4 对称化): 一套通用框架管全部技能。任何座位的技能决策只由
+ * 三类输入决定: (1) 该座位技能清单里还可用的技能 (从引擎 ROLES 数据读);
+ * (2) SKILL_KB 的技能属性 (类别/目标形态/揭示内容/克制关系); (3) 对局状态
+ * (权益/全桌威胁/本人情报/底池/街道)。决策代码中没有按角色分支、没有按
+ * 角色写死的参数表; v3 的逐角色专项 (情报链/换景采样/封穴折扣等) 已改写
+ * 为由技能属性驱动的通用规则, 逐角色扑克放宽与专属模式开关已删除。
+ * ============================================================ */
+/* ============================================================
+ * 开源借鉴与许可 (详见 sim-results/balance-100k-v2.md 调研节):
+ * - 权益估计架构 (翻前胜率表 + Monte Carlo 胜率估计) 借鉴 ishikota/PyPokerEngine
+ *   (MIT License) 的 Estimator 设计; 本文件为独立 JS 实现, 未复制其代码。
+ * - 范围化推理 (按行动线收窄对手范围再算权益) 借鉴 OpenSpiel (Apache-2.0,
+ *   DeepMind) 与 DeepStack 论文的 CFR/范围思想; 均为算法思想借鉴, 无代码并入
+ *   (DeepStack 为 Lua/Torch 双人求解器, 无法在浏览器 JS 运行)。
+ * - 7 张评估器 evalFast7 属 Cactus Kev / Paul Senzee 一类位掩码评估算法的
+ *   独立实现, 与 goldfire/pokersolver (MIT License) 做了 10 万手随机对拍
+ *   (pokersolver 源码 vendor 于 sim-results/vendor/pokersolver/, 含其
+ *   LICENSE.md, 仅用于验证链, 不进浏览器运行时)。
  * ============================================================ */
 (function (root, factory) {
   if (typeof module !== 'undefined' && module.exports) module.exports = factory(require('./engine.js'));
@@ -25,7 +54,7 @@
     const opps = e.activePlayers().filter(x => x.id !== id);
     return opps.length ? opps[ri(rnd, opps.length)] : null;
   }
-  /* v1.8: 目标合法性 — 被龙五「以身挡牌」反锁后不能再指向他 (引擎提交层也会拒绝, AI 先避开省得浪费街道) */
+  /* 目标合法性: 被「以身挡牌」反锁后不能再指向他 (引擎提交层也会拒绝, AI 先避开省得浪费街道) */
   function canTarget(e, p, t) {
     return !!t && !t.folded && t.id !== p.id && !(t.lockedAttackers && t.lockedAttackers[p.id]);
   }
@@ -34,41 +63,413 @@
     return opps.length ? opps[ri(rnd, opps.length)] : null;
   }
 
-  /* ---------- 牌力估计 0..1 ---------- */
-  function estimateStrength(e, p) {
-    if (!p.hole || p.hole.length < 2) return 0;
-    if (!e.board.length) {
-      const r1 = p.hole[0].rank, r2 = p.hole[1].rank;
-      let s = (Math.max(r1, r2) / 14) * 0.35 + (Math.min(r1, r2) / 14) * 0.15;
-      if (r1 === r2) s += 0.35;
-      if (p.hole[0].suit === p.hole[1].suit) s += 0.05;
-      return Math.min(1, s);
+  /* ============================================================
+   * v4 技能理解层: 27 技能知识库 + 威胁评估 + 对抗式目标选择 (全员对称)
+   * 知识库字段 (与引擎 SKILLS/SKILL_CLASS 对照建立, 全部按技能登记、与
+   * 持有者无关):
+   *   aim:    目标形态 'opp' 一名对手 / 'pair' 两名对手 / 'field' 牌面
+   *           牌堆 / 'self' 只作用于自己;
+   *   trace:  使用痕迹 'public' 全桌可见 / 'notice' 目标收到明确提示 /
+   *           'vague' 目标只察觉恍惚 / 'silent' 无迹;
+   *   vsMe:   它打到我头上的类别 'info' 侦查我 / 'manip' 操控我的牌 /
+   *           'disrupt' 干扰我的行动与情报投递 / null 打不到我;
+   *   reveal: 情报类技能揭示的内容 'rank' 点数 / 'suit' 花色 / 'skills'
+   *           技能清单 / 'next' 下一张公共牌 / 'future' 未来公共牌;
+   *   coverAll:   防御·预警型: 对全部类别的来袭都报警 (威胁评估按总量计);
+   *   seals:      能封印他人技能 (防御预置的「防封印」动机由此推导);
+   *   delaysInfo: 能延迟他人情报投递;
+   *   offsets:    能使他人本街指向型技能目标偏移;
+   *   offsetRobust: 效果落到任意合法目标都成立, 不怕偏移;
+   *   deckPeek:   依赖牌堆顺序的情报 (洗牌类技能的克制对象由此推导);
+   *   needsBoard: 需要已发公共牌才能用 (封印估值在翻前打折);
+   *   scalesDiscard: 价值随弃牌池规模增长 (封印估值由此加权);
+   *   createsCard:  造牌类 (被抓风险定价挂在此属性上, 对任何持有者生效);
+   *   deflects:   被动改指: 指向持有者的 info/manip 会被弹走 (目标计分
+   *               的规避折扣由此推导, 以「本手尚未触发」为条件)。
+   * 防御覆盖 (认知模型, 判定以引擎为准) 见 DEF_COVER: 挡操控 = 意念对抗/
+   * 暗中反制/障眼遁术/将计就计/以身挡牌; 挡侦查 = 替身娃娃; 挡干扰 =
+   * 功力护罩; 预警型只报警不抵消。
+   * 通用对抗常识 (全部由上表推导, 决策代码不出现角色名):
+   *   - 改指被动只弹 info/manip: 用 disrupt 打其持有者安全;
+   *   - 死亡凝视使指向凝视者的操控技能落空且照常消耗: 目标计分硬规避;
+   *   - 对手未用防御能挡的类别, 打过去要按风险折价 (defenseCover);
+   *   - 防御预置即算已使用, 封印封不掉已预置的防御: 封印威胁在场时
+   *     翻前预置等于给防御上保险;
+   *   - 情报延迟威胁在场时, 情报技能要趁早街拿;
+   *   - 目标偏移威胁在场时, 指向型大招价值打折, 不怕偏移的技能相对升值。
+   * ============================================================ */
+  const SKILL_KB = {
+    listen: { aim: 'opp', trace: 'notice', vsMe: 'info', reveal: 'rank' },
+    swap: { aim: 'opp', trace: 'notice', vsMe: 'manip' },
+    warning: { aim: 'self', trace: 'silent', vsMe: null, coverAll: true },
+    peek: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'next', deckPeek: true },
+    forge: { aim: 'self', trace: 'silent', vsMe: null, createsCard: true },
+    mindshield: { aim: 'self', trace: 'notice', vsMe: null },
+    redraw: { aim: 'self', trace: 'silent', vsMe: null },
+    shuffle: { aim: 'field', trace: 'silent', vsMe: null },
+    counter: { aim: 'self', trace: 'silent', vsMe: null },
+    boardswap: { aim: 'field', trace: 'public', vsMe: null, needsBoard: true },
+    prophecy: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'future', deckPeek: true },
+    misdirect: { aim: 'self', trace: 'silent', vsMe: null },
+    markeye: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'suit' },
+    borrowknife: { aim: 'pair', trace: 'notice', vsMe: 'manip' },
+    counterplay: { aim: 'self', trace: 'silent', vsMe: null },
+    dreamfog: { aim: 'opp', trace: 'vague', vsMe: 'disrupt', delaysInfo: true, offsetRobust: true },
+    seal: { aim: 'opp', trace: 'public', vsMe: 'disrupt', seals: true },
+    decoy: { aim: 'self', trace: 'silent', vsMe: null },
+    observe: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'skills' },
+    deathstare: { aim: 'opp', trace: 'public', vsMe: 'disrupt' },
+    bodyshield: { aim: 'self', trace: 'notice', vsMe: null },
+    recycle: { aim: 'field', trace: 'silent', vsMe: null, scalesDiscard: true },
+    eavesdrop: { aim: 'self', trace: 'silent', vsMe: null },
+    luck: { aim: 'self', trace: 'silent', vsMe: null, deflects: true },
+    hypnosis: { aim: 'opp', trace: 'vague', vsMe: 'disrupt', offsets: true },
+    blindfold: { aim: 'opp', trace: 'notice', vsMe: 'disrupt' },
+    aegis: { aim: 'self', trace: 'notice', vsMe: null }
+  };
+  const DEF_COVER = {
+    warning: [], mindshield: ['manip'], counter: ['manip'], misdirect: ['manip'],
+    counterplay: ['manip'], bodyshield: ['manip'], decoy: ['info'], aegis: ['disrupt']
+  };
+  function skillReady(o, k) { return !o.skillsUsed[k] && !(o.sealed && o.sealed[k]); }
+  /* 通用谓词: 任一对手是否持有满足 pred 的可用主动技能 (按技能属性查,
+   * 不按角色查——同一技能在任何持有者身上含义相同) */
+  function anyOppSkill(e, p, pred) {
+    for (const o of e.activePlayers()) {
+      if (o.id === p.id) continue;
+      for (const k of E.ROLES[o.role].skills) {
+        if (E.SKILLS[k].kind !== 'active' || !skillReady(o, k)) continue;
+        if (pred(k)) return true;
+      }
     }
-    const sc = E.evaluate7([...p.hole, ...e.board]);
-    return [0.28, 0.45, 0.56, 0.66, 0.73, 0.8, 0.88, 0.94, 0.99][sc[0]];
+    return false;
+  }
+  /* 对手是否带「改指被动」且本手尚未触发 (指向他的 info/manip 可能被弹走) */
+  function hasDeflect(o) {
+    return !o.luckFired && E.ROLES[o.role].skills.some(k => SKILL_KB[k] && SKILL_KB[k].deflects);
   }
 
-  /* ---------- 防御预置策略 ----------
-   * 防御和其它技能一样每手只能用一次(预置即算使用), 所以要挑街道:
-   * 越到后面的街道, 还没用掉的防御越倾向于预置出去(转牌街高概率兜底)。 */
+  /* ---------- 全桌威胁评估: 每名对手还剩什么能打我, 按类别汇总 ---------- */
+  function tableThreat(e, p) {
+    const per = new Map();
+    let M = 0, I = 0, D = 0, F = 0;
+    for (const o of e.activePlayers()) {
+      if (o.id === p.id) continue;
+      const t = { manip: 0, info: 0, disrupt: 0, field: 0, total: 0, ready: [] };
+      for (const k of E.ROLES[o.role].skills) {
+        const def = E.SKILLS[k];
+        if (def.kind !== 'active' || !skillReady(o, k)) continue;
+        t.ready.push(k);
+        const kb = SKILL_KB[k];
+        if (!kb) continue;
+        if (kb.vsMe === 'manip') t.manip += def.power;
+        else if (kb.vsMe === 'info') t.info += def.power;
+        else if (kb.vsMe === 'disrupt') t.disrupt += def.power;
+        else if (kb.aim === 'field') { t.field += def.power; F += def.power * 0.4; }
+      }
+      t.total = t.manip + t.info + t.disrupt;
+      per.set(o.id, t);
+      M += t.manip; I += t.info; D += t.disrupt;
+    }
+    return { manip: M, info: I, disrupt: D, field: F, per: per };
+  }
+
+  /* ---------- 对手未用防御能挡哪类来袭 (预置与否不可见, 按风险折价) ---------- */
+  function defenseCover(o) {
+    const def = E.ROLES[o.role].skills.find(s => E.SKILLS[s].kind === 'defense');
+    if (!def || o.defenseUsed || o.skillsUsed[def]) return [];
+    return DEF_COVER[def] || [];
+  }
+
+  /* ---------- 对抗式目标选择 ----------
+   * cls: 本次技能的来袭类别 (info/manip/disrupt), 用于规避对口防御与改指;
+   * base: 价值基准 'chips' 筹码 / 'invested' 本手投入 / 'threat' 对方剩余威胁。
+   * 硬规避: 操控技能绝不指向本街凝视我的人 (必落空); 软折价全部由技能
+   * 属性推导: 对口防御未用 (defenseCover 含本类别)、改指被动未触发。 */
+  function pickTarget(e, p, rnd, opts) {
+    opts = opts || {};
+    const th = opts.base === 'threat' ? tableThreat(e, p) : null;
+    let best = null;
+    for (const o of e.activePlayers()) {
+      if (!canTarget(e, p, o)) continue;
+      if (opts.cls === 'manip' && p.staredBy && p.staredBy[o.id]) continue;
+      let score;
+      if (opts.base === 'invested') score = o.totalInvested * 2 + o.chips * 0.3;
+      else if (opts.base === 'threat') score = (th.per.get(o.id) ? th.per.get(o.id).total : 0) * 100 + o.chips * 0.2;
+      else score = o.chips;
+      if (opts.cls && defenseCover(o).indexOf(opts.cls) >= 0) score *= 0.35;
+      if ((opts.cls === 'info' || opts.cls === 'manip') && hasDeflect(o)) score *= 0.55;
+      score *= 0.85 + rnd() * 0.3;
+      if (!best || score > best.score) best = { t: o, score: score };
+    }
+    return best ? best.t : null;
+  }
+
+  /* ================= 快速 7 张评估器 =================
+   * 牌编码 code = (rank-2)*4 + suitIdx (suitIdx: s=0,h=1,d=2,c=3)。
+   * 返回打包分数 (类别*15^5 + 踢脚 base15), 与引擎 evaluate7 的数组排序严格等价
+   * (开发期 60000 组随机对拍零不一致)。 */
+  const SUIT_IDX = { s: 0, h: 1, d: 2, c: 3 };
+  function codeOf(c) { return (c.rank - 2) * 4 + SUIT_IDX[c.suit]; }
+  function parseCardId(id) {
+    if (!id) return null;
+    const rank = parseInt(id, 10);
+    const suit = SUIT_IDX[id.charAt(id.length - 1)];
+    if (!rank || suit == null) return null;
+    return (rank - 2) * 4 + suit;
+  }
+  const _rc = new Int8Array(13), _sc = new Int8Array(4), _sm = new Int32Array(4);
+  function packScore(cat, t) {
+    let s = cat;
+    for (let i = 0; i < 5; i++) s = s * 15 + (t[i] || 0);
+    return s;
+  }
+  function straightHigh(m) {
+    for (let top = 14; top >= 6; top--) {
+      const w = 0x1F << (top - 4);
+      if ((m & w) === w) return top;
+    }
+    if ((m & (1 << 14)) && (m & (1 << 5)) && (m & (1 << 4)) && (m & (1 << 3)) && (m & (1 << 2))) return 5;
+    return 0;
+  }
+  function evalFast7(c) {
+    _rc.fill(0); _sc.fill(0); _sm.fill(0);
+    let mask = 0;
+    for (let i = 0; i < 7; i++) {
+      const code = c[i], r = code >> 2, s = code & 3;
+      _rc[r]++; _sc[s]++;
+      const bit = 1 << (r + 2);
+      _sm[s] |= bit; mask |= bit;
+    }
+    let fs = -1;
+    for (let s = 0; s < 4; s++) if (_sc[s] >= 5) { fs = s; break; }
+    if (fs >= 0) {
+      const sh = straightHigh(_sm[fs]);
+      if (sh) return packScore(8, [sh]);
+    }
+    let quad = -1;
+    const trips = [], pairs = [];
+    for (let r = 12; r >= 0; r--) {
+      if (_rc[r] === 4) quad = r + 2;
+      else if (_rc[r] === 3) trips.push(r + 2);
+      else if (_rc[r] === 2) pairs.push(r + 2);
+    }
+    function topRanks(excl, n) {
+      const out = [];
+      for (let r = 12; r >= 0 && out.length < n; r--) {
+        const v = r + 2;
+        if (excl.indexOf(v) >= 0) continue;
+        for (let k = 0; k < _rc[r] && out.length < n; k++) out.push(v);
+      }
+      return out;
+    }
+    if (quad >= 0) { const k = topRanks([quad], 1); return packScore(7, [quad, k[0]]); }
+    if (trips.length && (trips.length > 1 || pairs.length)) {
+      return packScore(6, [trips[0], trips.length > 1 ? trips[1] : pairs[0]]);
+    }
+    if (fs >= 0) {
+      const ranks = [];
+      for (let r = 12; r >= 0; r--) if (_sm[fs] & (1 << (r + 2))) ranks.push(r + 2);
+      return packScore(5, ranks.slice(0, 5));
+    }
+    const sh2 = straightHigh(mask);
+    if (sh2) return packScore(4, [sh2]);
+    if (trips.length) { const ks = topRanks([trips[0]], 2); return packScore(3, [trips[0], ks[0], ks[1]]); }
+    if (pairs.length >= 2) { const k = topRanks([pairs[0], pairs[1]], 1); return packScore(2, [pairs[0], pairs[1], k[0]]); }
+    if (pairs.length === 1) { const ks = topRanks([pairs[0]], 3); return packScore(1, [pairs[0], ks[0], ks[1], ks[2]]); }
+    return packScore(0, topRanks([], 5));
+  }
+
+  /* ================= 翻前权益表 =================
+   * Monte Carlo 预生成: 169 类起手牌 × 对手数 1..8 (每格 5000 次模拟)。
+   * 索引: ((hi*13 + lo)*2 + suited)*8 + (oppCount-1); hi/lo = 点数 2..14, hi>=lo。 */
+  var PREFLOP_EQ = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.502,0.309,0.22,0.177,0.154,0.142,0.136,0.125,0.502,0.309,0.22,0.177,0.154,0.142,0.136,0.125,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.323,0.19,0.141,0.114,0.089,0.072,0.06,0.063,0.37,0.239,0.188,0.151,0.124,0.122,0.107,0.102,0.535,0.339,0.244,0.191,0.173,0.149,0.14,0.125,0.535,0.339,0.244,0.191,0.173,0.149,0.14,0.125,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.335,0.2,0.149,0.113,0.101,0.08,0.072,0.069,0.361,0.254,0.178,0.16,0.139,0.118,0.11,0.098,0.358,0.227,0.166,0.128,0.108,0.091,0.076,0.083,0.383,0.264,0.213,0.16,0.156,0.136,0.135,0.113,0.567,0.365,0.265,0.203,0.176,0.142,0.138,0.126,0.567,0.365,0.265,0.203,0.176,0.142,0.138,0.126,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.338,0.211,0.161,0.122,0.103,0.084,0.078,0.064,0.379,0.244,0.194,0.156,0.132,0.123,0.104,0.112,0.364,0.232,0.172,0.133,0.112,0.092,0.091,0.08,0.396,0.269,0.213,0.18,0.164,0.142,0.128,0.124,0.39,0.261,0.185,0.153,0.133,0.112,0.095,0.088,0.414,0.283,0.222,0.182,0.156,0.155,0.134,0.117,0.606,0.399,0.29,0.215,0.184,0.157,0.153,0.138,0.606,0.399,0.29,0.215,0.184,0.157,0.153,0.138,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.34,0.204,0.145,0.107,0.095,0.081,0.07,0.061,0.376,0.247,0.189,0.157,0.14,0.119,0.099,0.092,0.365,0.23,0.17,0.136,0.111,0.1,0.085,0.075,0.391,0.267,0.204,0.177,0.145,0.131,0.109,0.108,0.375,0.251,0.179,0.144,0.113,0.1,0.091,0.085,0.408,0.276,0.23,0.198,0.166,0.151,0.122,0.121,0.398,0.257,0.201,0.161,0.129,0.117,0.099,0.094,0.426,0.305,0.24,0.202,0.167,0.156,0.14,0.128,0.632,0.428,0.321,0.248,0.206,0.181,0.15,0.145,0.632,0.428,0.321,0.248,0.206,0.181,0.15,0.145,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.347,0.208,0.143,0.107,0.087,0.072,0.063,0.053,0.374,0.252,0.189,0.143,0.13,0.103,0.103,0.098,0.362,0.221,0.168,0.124,0.1,0.085,0.074,0.063,0.403,0.254,0.189,0.161,0.144,0.12,0.108,0.103,0.39,0.24,0.175,0.138,0.116,0.091,0.082,0.077,0.422,0.288,0.218,0.188,0.168,0.141,0.12,0.112,0.399,0.261,0.202,0.157,0.126,0.111,0.09,0.082,0.439,0.297,0.225,0.198,0.17,0.156,0.134,0.114,0.429,0.299,0.212,0.175,0.141,0.118,0.104,0.096,0.445,0.314,0.255,0.205,0.189,0.168,0.142,0.138,0.664,0.468,0.348,0.257,0.217,0.191,0.167,0.153,0.664,0.468,0.348,0.257,0.217,0.191,0.167,0.153,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.372,0.218,0.15,0.115,0.093,0.075,0.062,0.055,0.411,0.257,0.191,0.151,0.142,0.125,0.1,0.096,0.372,0.216,0.163,0.123,0.092,0.075,0.064,0.055,0.406,0.258,0.196,0.159,0.132,0.119,0.1,0.096,0.385,0.242,0.178,0.128,0.102,0.091,0.071,0.071,0.427,0.278,0.207,0.171,0.142,0.122,0.118,0.103,0.405,0.261,0.189,0.152,0.117,0.107,0.095,0.075,0.46,0.293,0.236,0.194,0.162,0.144,0.126,0.12,0.425,0.291,0.217,0.166,0.135,0.113,0.1,0.091,0.474,0.32,0.25,0.202,0.178,0.154,0.146,0.137,0.455,0.298,0.231,0.19,0.152,0.135,0.123,0.095,0.49,0.339,0.27,0.213,0.203,0.165,0.154,0.138,0.698,0.483,0.375,0.306,0.24,0.199,0.17,0.168,0.698,0.483,0.375,0.306,0.24,0.199,0.17,0.168,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.396,0.23,0.158,0.127,0.094,0.087,0.068,0.053,0.421,0.27,0.205,0.167,0.144,0.125,0.111,0.106,0.399,0.231,0.171,0.133,0.102,0.08,0.066,0.06,0.439,0.28,0.215,0.17,0.139,0.13,0.118,0.101,0.407,0.25,0.172,0.131,0.111,0.082,0.075,0.065,0.434,0.269,0.205,0.169,0.151,0.138,0.117,0.103,0.433,0.262,0.191,0.147,0.117,0.097,0.085,0.074,0.443,0.301,0.232,0.188,0.155,0.137,0.125,0.112,0.443,0.281,0.21,0.173,0.136,0.115,0.098,0.089,0.483,0.319,0.246,0.196,0.178,0.147,0.134,0.125,0.468,0.308,0.23,0.176,0.148,0.135,0.108,0.1,0.497,0.335,0.262,0.222,0.186,0.178,0.149,0.131,0.488,0.335,0.251,0.184,0.161,0.146,0.124,0.106,0.521,0.367,0.287,0.228,0.2,0.173,0.156,0.15,0.722,0.543,0.406,0.33,0.27,0.221,0.192,0.183,0.722,0.543,0.406,0.33,0.27,0.221,0.192,0.183,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.419,0.25,0.171,0.128,0.1,0.086,0.067,0.065,0.444,0.278,0.218,0.176,0.153,0.126,0.118,0.104,0.428,0.252,0.18,0.146,0.102,0.096,0.077,0.067,0.471,0.287,0.223,0.179,0.151,0.135,0.124,0.114,0.436,0.27,0.193,0.134,0.11,0.091,0.084,0.067,0.465,0.313,0.221,0.189,0.159,0.134,0.112,0.114,0.432,0.275,0.195,0.145,0.123,0.101,0.09,0.076,0.467,0.309,0.229,0.192,0.161,0.136,0.128,0.108,0.468,0.295,0.201,0.164,0.136,0.113,0.095,0.086,0.482,0.336,0.25,0.194,0.176,0.154,0.134,0.123,0.485,0.31,0.226,0.18,0.152,0.128,0.109,0.092,0.503,0.344,0.268,0.215,0.19,0.17,0.143,0.139,0.501,0.333,0.246,0.211,0.169,0.144,0.122,0.111,0.518,0.361,0.29,0.247,0.216,0.173,0.153,0.144,0.519,0.373,0.276,0.221,0.186,0.163,0.145,0.122,0.531,0.385,0.308,0.256,0.218,0.207,0.177,0.163,0.745,0.583,0.45,0.358,0.301,0.248,0.214,0.186,0.745,0.583,0.45,0.358,0.301,0.248,0.214,0.186,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.456,0.264,0.184,0.14,0.119,0.094,0.081,0.065,0.467,0.307,0.225,0.184,0.161,0.134,0.125,0.104,0.453,0.279,0.194,0.143,0.12,0.099,0.083,0.073,0.492,0.318,0.232,0.185,0.162,0.145,0.127,0.108,0.469,0.279,0.209,0.152,0.131,0.105,0.086,0.079,0.503,0.328,0.233,0.194,0.163,0.152,0.133,0.114,0.467,0.299,0.206,0.156,0.128,0.109,0.088,0.082,0.498,0.335,0.244,0.205,0.165,0.154,0.13,0.12,0.479,0.283,0.219,0.157,0.137,0.11,0.098,0.082,0.496,0.333,0.242,0.205,0.174,0.148,0.138,0.114,0.512,0.318,0.236,0.188,0.153,0.126,0.104,0.086,0.528,0.36,0.278,0.223,0.183,0.166,0.145,0.138,0.518,0.339,0.254,0.199,0.167,0.141,0.128,0.098,0.529,0.375,0.299,0.235,0.208,0.19,0.16,0.146,0.536,0.36,0.278,0.219,0.192,0.159,0.137,0.115,0.556,0.403,0.319,0.278,0.22,0.188,0.18,0.162,0.557,0.386,0.32,0.251,0.204,0.188,0.172,0.142,0.574,0.422,0.342,0.272,0.239,0.213,0.197,0.183,0.783,0.616,0.493,0.408,0.346,0.288,0.247,0.228,0.783,0.616,0.493,0.408,0.346,0.288,0.247,0.228,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.48,0.281,0.2,0.147,0.117,0.104,0.088,0.072,0.497,0.317,0.231,0.211,0.168,0.145,0.133,0.112,0.479,0.296,0.213,0.164,0.13,0.109,0.091,0.08,0.505,0.329,0.262,0.206,0.167,0.145,0.134,0.124,0.493,0.311,0.214,0.157,0.13,0.116,0.094,0.086,0.507,0.34,0.251,0.2,0.178,0.15,0.13,0.126,0.5,0.316,0.227,0.17,0.142,0.112,0.098,0.083,0.529,0.34,0.268,0.216,0.174,0.156,0.138,0.123,0.506,0.319,0.236,0.179,0.149,0.116,0.094,0.083,0.543,0.368,0.274,0.217,0.185,0.149,0.139,0.135,0.523,0.32,0.242,0.188,0.146,0.13,0.103,0.093,0.542,0.373,0.279,0.225,0.186,0.166,0.142,0.144,0.533,0.34,0.258,0.206,0.184,0.141,0.126,0.1,0.567,0.403,0.283,0.24,0.21,0.19,0.17,0.142,0.552,0.377,0.271,0.22,0.189,0.162,0.15,0.117,0.579,0.413,0.322,0.261,0.23,0.193,0.181,0.158,0.572,0.402,0.305,0.254,0.211,0.18,0.164,0.142,0.596,0.428,0.341,0.296,0.252,0.226,0.19,0.181,0.594,0.401,0.326,0.277,0.227,0.197,0.172,0.158,0.605,0.436,0.363,0.302,0.264,0.223,0.212,0.201,0.8,0.649,0.536,0.444,0.376,0.323,0.289,0.239,0.8,0.649,0.536,0.444,0.376,0.323,0.289,0.239,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.509,0.307,0.206,0.173,0.148,0.125,0.1,0.081,0.525,0.355,0.261,0.217,0.183,0.154,0.131,0.127,0.512,0.329,0.227,0.18,0.137,0.114,0.104,0.092,0.54,0.359,0.247,0.222,0.175,0.171,0.146,0.13,0.515,0.334,0.236,0.189,0.156,0.118,0.102,0.099,0.544,0.363,0.275,0.216,0.196,0.165,0.155,0.13,0.53,0.337,0.248,0.188,0.147,0.121,0.114,0.096,0.569,0.379,0.287,0.226,0.195,0.17,0.143,0.136,0.553,0.33,0.262,0.195,0.157,0.139,0.113,0.096,0.565,0.373,0.282,0.232,0.2,0.169,0.154,0.138,0.556,0.366,0.266,0.197,0.173,0.137,0.125,0.101,0.578,0.377,0.296,0.243,0.207,0.183,0.157,0.135,0.559,0.372,0.28,0.214,0.165,0.156,0.121,0.104,0.58,0.392,0.304,0.248,0.219,0.189,0.163,0.155,0.568,0.402,0.289,0.222,0.207,0.164,0.144,0.113,0.607,0.422,0.334,0.27,0.233,0.199,0.181,0.162,0.607,0.422,0.323,0.259,0.22,0.186,0.159,0.142,0.618,0.443,0.37,0.304,0.259,0.227,0.212,0.18,0.599,0.425,0.338,0.277,0.229,0.208,0.185,0.156,0.612,0.458,0.375,0.313,0.271,0.23,0.208,0.199,0.612,0.451,0.356,0.274,0.264,0.22,0.197,0.175,0.631,0.475,0.381,0.311,0.274,0.256,0.222,0.202,0.825,0.692,0.578,0.493,0.429,0.381,0.322,0.291,0.825,0.692,0.578,0.493,0.429,0.381,0.322,0.291,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.543,0.35,0.258,0.196,0.168,0.142,0.113,0.099,0.57,0.38,0.3,0.25,0.211,0.182,0.154,0.146,0.56,0.356,0.262,0.202,0.172,0.148,0.12,0.111,0.577,0.404,0.302,0.253,0.208,0.184,0.17,0.155,0.566,0.38,0.272,0.215,0.182,0.15,0.126,0.113,0.596,0.403,0.303,0.265,0.216,0.188,0.17,0.15,0.568,0.378,0.273,0.215,0.179,0.154,0.125,0.113,0.581,0.409,0.318,0.266,0.228,0.189,0.177,0.159,0.59,0.378,0.275,0.218,0.173,0.149,0.126,0.11,0.61,0.406,0.312,0.245,0.225,0.191,0.171,0.151,0.587,0.397,0.287,0.227,0.186,0.15,0.131,0.114,0.598,0.44,0.32,0.266,0.222,0.195,0.181,0.16,0.602,0.406,0.296,0.234,0.185,0.164,0.141,0.122,0.612,0.437,0.347,0.275,0.229,0.204,0.172,0.153,0.627,0.412,0.3,0.241,0.209,0.175,0.146,0.132,0.634,0.448,0.346,0.266,0.236,0.207,0.191,0.169,0.637,0.441,0.336,0.279,0.234,0.199,0.164,0.155,0.642,0.47,0.366,0.316,0.261,0.23,0.207,0.189,0.647,0.462,0.331,0.285,0.236,0.217,0.186,0.15,0.652,0.486,0.386,0.319,0.271,0.241,0.222,0.204,0.648,0.461,0.382,0.299,0.253,0.231,0.199,0.178,0.643,0.488,0.395,0.327,0.289,0.255,0.23,0.217,0.658,0.478,0.389,0.32,0.285,0.238,0.22,0.193,0.661,0.507,0.413,0.36,0.315,0.284,0.251,0.222,0.863,0.737,0.633,0.559,0.49,0.443,0.398,0.347,0.863,0.737,0.633,0.559,0.49,0.443,0.398,0.347];
+
+  /* ================= 情报收集 (技能信息并入权益计算) ================= */
+  function collectKnown(e, p) {
+    const fixed = {};   // boardIdx -> code: 已知的未来公共牌 (透视=下一张, 预言=转牌/河牌位)
+    const oppFix = {};  // playerId -> {rank} | {suit}: 听声/记号得到的对手底牌约束
+    const dead = new Set(); // 已知不在牌堆里的牌 (耳听八方听到的弃牌、knownExtra 已知牌)
+    for (const it of (p.intel || [])) {
+      if (it.stale) continue;
+      if (it.kind === 'peek') {
+        const cd = parseCardId(it.cardId);
+        if (cd != null) fixed[e.board.length] = cd;
+      } else if (it.kind === 'prophecy') {
+        const cd = parseCardId(it.cardId);
+        const idx = it.pos === 'river' ? 4 : 3;
+        if (cd != null && idx >= e.board.length && fixed[idx] == null) fixed[idx] = cd;
+      } else if (it.kind === 'listen') {
+        oppFix[it.targetId] = { rank: it.rank };
+      } else if (it.kind === 'markeye') {
+        oppFix[it.targetId] = { suit: it.suit };
+      } else if (it.kind === 'eavesdrop') {
+        const cd = parseCardId(it.cardId);
+        if (cd != null) dead.add(cd);
+      }
+    }
+    for (const kx of (p.knownExtra || [])) {
+      const cd = parseCardId(kx.cardId);
+      if (cd != null) dead.add(cd);
+    }
+    return { fixed: fixed, oppFix: oppFix, dead: dead };
+  }
+
+  /* ================= Monte Carlo 权益 =================
+   * 对当前所有未弃牌对手的随机底牌算期望胜率 (平局按人数分池)。
+   * 翻前且无任何情报时走查表; 其余情况模拟。被发功蒙眼的自家底牌按未知牌抽样。 */
+  function equityMC(e, p, rnd, iters) {
+    const opps = e.activePlayers().filter(x => x.id !== p.id);
+    if (!opps.length) return 1;
+    const known = collectKnown(e, p);
+    const hasIntel = Object.keys(known.fixed).length > 0 || Object.keys(known.oppFix).length > 0;
+    if (!e.board.length && !hasIntel) {
+      const r1 = p.hole[0].rank, r2 = p.hole[1].rank;
+      const hi = Math.max(r1, r2), lo = Math.min(r1, r2);
+      const suited = p.hole[0].suit === p.hole[1].suit ? 1 : 0;
+      const n = Math.min(8, Math.max(1, opps.length));
+      return PREFLOP_EQ[((hi * 13 + lo) * 2 + suited) * 8 + (n - 1)];
+    }
+    iters = iters || (e.street >= 3 ? 220 : 150);
+    const masked = p.maskedSlots || {};
+    const myCodes = p.hole.map(codeOf);
+    const boardCodes = e.board.map(codeOf);
+    const excluded = new Set();
+    myCodes.forEach((c, i) => { if (!masked[i]) excluded.add(c); });
+    boardCodes.forEach(c => excluded.add(c));
+    Object.keys(known.fixed).forEach(k => excluded.add(known.fixed[k]));
+    known.dead.forEach(c => excluded.add(c));
+    const deck = [];
+    for (let c = 0; c < 52; c++) if (!excluded.has(c)) deck.push(c);
+    let sum = 0;
+    const my7 = new Array(7), op7 = new Array(7);
+    for (let it = 0; it < iters; it++) {
+      const pool = deck.slice();
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(rnd() * (i + 1));
+        const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+      }
+      let ptr = 0;
+      const draw = () => pool[ptr++];
+      const drawWhere = pred => {
+        for (let i = ptr; i < pool.length; i++) {
+          if (pred(pool[i])) { const v = pool[i]; pool[i] = pool[ptr]; pool[ptr] = v; ptr++; return v; }
+        }
+        return draw();
+      };
+      const h1 = masked[0] ? draw() : myCodes[0];
+      const h2 = masked[1] ? draw() : myCodes[1];
+      const bf = boardCodes.slice();
+      for (let idx = boardCodes.length; idx < 5; idx++) {
+        bf.push(known.fixed[idx] != null ? known.fixed[idx] : draw());
+      }
+      my7[0] = h1; my7[1] = h2;
+      for (let b = 0; b < 5; b++) my7[2 + b] = bf[b];
+      const myScore = evalFast7(my7);
+      let beaten = false, tied = 0;
+      for (const o of opps) {
+        let c1, c2;
+        const fx = known.oppFix[o.id];
+        if (fx && fx.rank != null) { c1 = drawWhere(c => (c >> 2) + 2 === fx.rank); c2 = draw(); }
+        else if (fx && fx.suit) { const si = SUIT_IDX[fx.suit]; c1 = drawWhere(c => (c & 3) === si); c2 = draw(); }
+        else { c1 = draw(); c2 = draw(); }
+        op7[0] = c1; op7[1] = c2;
+        for (let b = 0; b < 5; b++) op7[2 + b] = bf[b];
+        const s = evalFast7(op7);
+        if (s > myScore) { beaten = true; break; }
+        if (s === myScore) tied++;
+      }
+      if (!beaten) sum += 1 / (1 + tied);
+    }
+    return sum / iters;
+  }
+
+  /* 同一手同一状态的权益缓存: 避免同街多次行动重复模拟导致决策抖动 */
+  let _eqCache = { e: null, hand: -1, map: null };
+  function equity(e, p, rnd, iters) {
+    if (_eqCache.e !== e || _eqCache.hand !== e.handIndex) {
+      _eqCache = { e: e, hand: e.handIndex, map: new Map() };
+    }
+    const key = p.id + '|' + e.street + '|' +
+      p.hole.map(c => c.uid + ':' + c.rank + c.suit).join(',') + '|' +
+      e.board.map(c => c.uid).join(',') + '|' +
+      e.activePlayers().map(x => x.id).join(',') + '|' +
+      (p.intel || []).filter(i => !i.stale).map(i => i.kind + (i.cardId || '') + (i.targetId || '') + (i.rank || '') + (i.suit || '')).join(',') + '|' +
+      Object.keys(p.maskedSlots || {}).join(',');
+    if (_eqCache.map.has(key)) return _eqCache.map.get(key);
+    const v = equityMC(e, p, rnd, iters);
+    _eqCache.map.set(key, v);
+    return v;
+  }
+
+  /* ---------- 牌力估计 0..1 (兼容旧接口: 返回当前权益) ---------- */
+  function estimateStrength(e, p) {
+    if (!p || !p.hole || p.hole.length < 2) return 0;
+    return equity(e, p, Math.random, 80);
+  }
+
+  /* ---------- 听牌检测 (半诈唬用) ---------- */
+  function drawInfo(e, p) {
+    const none = { flushDraw: false, straightDraw: false };
+    if (e.board.length < 3 || e.board.length >= 5) return none;
+    const cards = [...p.hole, ...e.board];
+    const suitCount = {}, suitHole = {};
+    for (const c of cards) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
+    p.hole.forEach(c => { suitHole[c.suit] = true; });
+    let fd = false;
+    for (const s in suitCount) if (suitCount[s] === 4 && suitHole[s]) fd = true;
+    const mask = cards.reduce((m, c) => m | (1 << c.rank), 0);
+    let sd = false;
+    if (!straightHigh(mask)) {
+      for (let r = 2; r <= 14; r++) {
+        if (mask & (1 << r)) continue;
+        if (straightHigh(mask | (1 << r))) { sd = true; break; }
+      }
+    }
+    return { flushDraw: fd, straightDraw: sd };
+  }
+
+  /* ---------- 位置: 行动顺序靠后程度 0..1 (小盲≈0, 庄家=1) ---------- */
+  function lateness(e, p) {
+    const order = e.seatedOrder().filter(x => x.hole && x.hole.length === 2);
+    const n = order.length;
+    if (n <= 1) return 1;
+    const idx = order.findIndex(x => x.id === p.id);
+    if (idx < 0) return 0.5;
+    const seq = (idx - 1 + n) % n;
+    return seq / (n - 1);
+  }
+
+  /* ---------- 防御预置策略 (v4: 威胁驱动, 全员同一公式) ----------
+   * 防御每手只能用一次 (预置即算使用), 旧版是与场面无关的固定概率。本版:
+   * 先用知识库算「与我的防御对口的威胁还剩多少」(挡操控的看 manip 余量、
+   * 挡侦查的看 info 余量、挡干扰的看 disrupt 余量、预警看全部), 再叠加
+   * 街道 (越晚越不能浪费)、底池规模与防封印动机 (早预置=封不掉) 决定。 */
   function aiDefense(Eng, e, id, rnd) {
     rnd = rnd || Math.random;
     const p = e.player(id);
     if (!p || p.folded) return false;
-    const def = E.ROLES[p.role].skills.find(s => E.SKILLS[s].kind === 'defense');
-    if (!def || p.defenseUsed || p.skillsUsed[def]) return false;
-    // 高进的预警价值偏情报, 预置更保守; 阿星/小刀的抵消类防御更积极
-    let prob = e.street === 0 ? 0.55 : (e.street === 1 ? 0.7 : 0.95);
-    if (p.role === 'gaojin') prob -= 0.12;
-    if (p.role === 'xiaodao') prob += 0.08;
-    if (p.role === 'chenjincheng') prob += 0.05; // 将计就计: 越早预置越容易吃到换牌选择权
-    if (p.role === 'longwu') prob += 0.05;       // 以身挡牌: 抵消+反锁, 积极预置
-    if (p.role === 'dajun') {
-      // 功力护罩只防干扰类: 桌上有绮梦/大军 (干扰来源) 时优先预置, 否则价值低、少预置
-      const threat = e.activePlayers().some(x => x.id !== p.id && (x.role === 'qimeng' || x.role === 'dajun'));
-      prob = threat ? Math.max(prob, 0.88) : prob * 0.45;
+    const defKey = E.ROLES[p.role].skills.find(s => E.SKILLS[s].kind === 'defense');
+    if (!defKey || p.defenseUsed || p.skillsUsed[defKey]) return false;
+    const cover = DEF_COVER[defKey] || [];
+    const th = tableThreat(e, p);
+    const street = e.street;
+    let threat;
+    if ((SKILL_KB[defKey] || {}).coverAll) threat = th.manip + th.info + th.disrupt;
+    else if (cover.indexOf('manip') >= 0) threat = th.manip;
+    else if (cover.indexOf('info') >= 0) threat = th.info;
+    else threat = th.disrupt;
+    if (threat <= 0) {
+      /* 无对口威胁: 防御留着等威胁出现; 只在最后一个技能街偶尔兜底烧掉 */
+      return street === 2 && rnd() < 0.35;
     }
-    return rnd() < Math.min(0.95, prob);
+    let prob = 0.62 + Math.min(0.35, threat * 0.05);
+    if (street === 1) prob += 0.08;                 // 翻牌是操控/干扰高发街
+    if (street === 2) prob += 0.16;                 // 最后一个技能街, 再不用就作废
+    if (e.potTotal() >= e.bigBlind * 25) prob += 0.06; // 池大, 被动手的损失大
+    /* 防封印: 任一对手的封印类技能未用时, 翻前预置等于给防御上保险 (已预置=已使用) */
+    if (street === 0 && anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].seals)) prob += 0.10;
+    return rnd() < Math.max(0.08, Math.min(0.97, prob));
   }
 
   /* ---------- 搓牌选点: 返回 {slot, newRank} 或 null ----------
@@ -88,21 +489,410 @@
       }
       return best ? { slot: best.slot, newRank: best.newRank } : null;
     }
-    // 翻前/无公共牌: 小牌与大牌不同点时, 搓成同点凑对(已有对子则不动)
     const w = worstSlot(p), b = bestSlot(p);
     if (p.hole[w].rank !== p.hole[b].rank) return { slot: w, newRank: p.hole[b].rank };
     return null;
   }
 
-  /* ---------- v1.9 三叔废牌回收选牌 ----------
-   * 弃牌堆口径与引擎一致: discard + 已弃牌玩家的底牌。回收的牌放到牌堆顶, 将作为下一张发出的牌
-   * (下一街公共牌, 或被换底/透视先看到), 所以按"它作为公共牌加入后对自己牌型的提升"选牌;
-   * 翻前无公共牌时退化为: 优先能与自己底牌凑对的点数, 其次点数最大的牌。 */
+  /* ============================================================
+   * 对手建模 (全员共享): 跨手记录每名对手的入池/激进/弃牌/摊牌倾向。
+   * 状态按引擎实例 + 观察者隔离 (WeakMap): 每名 AI 各自用公开信息建模,
+   * 同一实现、同一先验、同一收缩参数, 不存在角色差异。
+   * ============================================================ */
+  /* ---------- 对手建模: 跨手记录每名对手的入池/激进/弃牌/摊牌倾向 ----------
+   * 状态按引擎实例隔离 (WeakMap)。在每次决策时以公开状态做差分观察:
+   * 投入增加且把注额抬到新高=加注, 投入增加但只是跟平=跟注, 新增弃牌=弃牌
+   * (面对未跟平的注额弃牌另记 facedFolds)。每手结束 (下手首次观察时) 用最后
+   * 快照结算该手的 VPIP / 看翻牌 / 到摊牌计数。观察者弃牌后本手不再观察,
+   * 统计口径为"观察者在场期间的可见样本", 对启发式分型足够。 */
+  const _omMap = new WeakMap(); // engine -> Map(观察者id -> store): 每名 AI 各自建模
+  function omStore(e, pid) {
+    let m = _omMap.get(e);
+    if (!m) { m = new Map(); _omMap.set(e, m); }
+    let s = m.get(pid);
+    if (!s) { s = { agg: new Map(), cur: null, handsSeen: 0 }; m.set(pid, s); }
+    return s;
+  }
+  function omAggOf(s, id) {
+    let a = s.agg.get(id);
+    if (!a) { a = { hands: 0, vpip: 0, flops: 0, raises: 0, calls: 0, folds: 0, facedFolds: 0, wtsd: 0, ff1: 0, cf1: 0 }; s.agg.set(id, a); }
+    return a;
+  }
+  function omFinalize(s, cur) {
+    for (const [id, rec] of cur.players) {
+      if (id === cur.meId) continue;
+      const a = omAggOf(s, id);
+      a.hands++;
+      const foldedPre = rec.folded && rec.foldStreet === 0;
+      if (!foldedPre && (rec.preRaised || rec.preInvested >= cur.bb)) a.vpip++;
+      if (cur.lastStreet >= 1 && !foldedPre) a.flops++;
+      if (cur.lastStreet >= 3 && !rec.folded) a.wtsd++;
+      /* 翻牌面对下注的去留 (持续下注定价用): 翻牌有过注额且该玩家当时在局,
+       * 翻牌弃掉记 ff1, 打过翻牌 (跟/加/活到转牌) 记 cf1 */
+      if (rec.faced1) {
+        if (rec.folded && rec.foldStreet === 1) a.ff1++;
+        else a.cf1++;
+      }
+    }
+    s.handsSeen++;
+  }
+  function omObserve(e, me) {
+    const s = omStore(e, me.id);
+    if (!s.cur || s.cur.hand !== e.handIndex) {
+      if (s.cur) omFinalize(s, s.cur);
+      const players = new Map();
+      for (const x of e.players) {
+        players.set(x.id, {
+          invested: x.totalInvested, streetBet: x.streetBet, folded: x.folded,
+          foldStreet: x.folded ? e.street : -1,
+          preInvested: e.street === 0 ? x.totalInvested : 0, preRaised: false,
+          raises: 0, calls: 0, streetRaises: 0, faced1: e.street === 1 && x.folded && e.currentBet > 0
+        });
+      }
+      s.cur = { hand: e.handIndex, street: e.street, lastStreet: e.street, lastBet: e.currentBet, bb: e.bigBlind, meId: me.id, players: players, myRaisedPreflop: false };
+      return s;
+    }
+    const cur = s.cur;
+    cur.lastStreet = e.street;
+    /* 本批待处理的行动发生在 cur.street (上次观察所属街道): 若街道已推进,
+     * 归因仍按行动发生的街道记——否则"我加注后直接看翻牌"时 myRaisedPreflop
+     * 与对手 preRaised 永远设不上 (批量观察的固有延迟) */
+    const actStreet = cur.street;
+    if (e.street !== cur.street) {
+      if (cur.street === 0) {
+        for (const x of e.players) { const rec = cur.players.get(x.id); if (rec) rec.preInvested = x.totalInvested; }
+      }
+      cur.street = e.street;
+      cur.lastBet = 0;
+      /* 新街道每人 streetBet 从 0 起算: 不能同步成当前值, 否则本街先于我行动的
+       * 对手"面对下注跟注/弃牌"会被误判 (其 streetBet 已等于 currentBet)。
+       * 同时结算"上一街纯过牌"标记: 整街没下注没跟注 (streetBet 归零且未加注)
+       * = 过牌封顶, 下一街权益计算继续按弱范围倾斜 */
+      for (const x of e.players) { const rec = cur.players.get(x.id); if (rec) { rec.capPrev = (rec.streetRaises === 0 && rec.streetBet === 0 && !x.folded); rec.streetBet = 0; rec.streetRaises = 0; } }
+    }
+    for (const x of e.players) {
+      const rec = cur.players.get(x.id);
+      if (!rec) continue;
+      if (x.folded && !rec.folded) {
+        rec.folded = true;
+        rec.foldStreet = actStreet;
+        if (x.id !== me.id) {
+          const a = omAggOf(s, x.id);
+          a.folds++;
+          if (e.currentBet > rec.streetBet) a.facedFolds++;
+        }
+      }
+      const delta = x.totalInvested - rec.invested;
+      if (delta > 0) {
+        if (actStreet < e.street) rec.capPrev = false; // 尾批投入属于上一街: 此人没过牌, 清除误标的封顶
+        const isRaise = x.streetBet >= e.currentBet && e.currentBet > cur.lastBet;
+        if (x.id !== me.id) {
+          const a = omAggOf(s, x.id);
+          if (isRaise) { a.raises++; rec.raises++; rec.streetRaises++; if (actStreet === 0) rec.preRaised = true; }
+          else { a.calls++; rec.calls++; }
+        } else if (isRaise && actStreet === 0) {
+          cur.myRaisedPreflop = true;
+        }
+        rec.invested = x.totalInvested;
+      }
+      rec.streetBet = x.streetBet;
+      /* 翻牌面对过注额: 仍在局者 + 已在本街弃牌者 (弃牌发生在我两次观察之间时,
+       * 只看"仍在局"会系统性漏记弃牌样本, 令 foldR1 失真) */
+      if (actStreet === 1 && e.currentBet > 0 && (!x.folded || rec.foldStreet === 1)) rec.faced1 = true;
+    }
+    cur.lastBet = e.currentBet;
+    return s;
+  }
+  /* 倾向画像: 小样本向人群先验收缩 (n/(n+12)) */
+  function omProfile(s, id) {
+    const a = s.agg.get(id) || { hands: 0, vpip: 0, flops: 0, raises: 0, calls: 0, folds: 0, facedFolds: 0, wtsd: 0, ff1: 0, cf1: 0 };
+    const n = a.hands, w = n / (n + 12);
+    const mix = (v, d) => w * v + (1 - w) * d;
+    const act = a.raises + a.calls;
+    const cont = a.facedFolds + a.calls;
+    const cont1 = (a.ff1 || 0) + (a.cf1 || 0);
+    return {
+      vpip: mix(n ? a.vpip / n : 0.30, 0.30),
+      aggR: mix(act ? a.raises / act : 0.35, 0.35),
+      foldR: mix(cont ? a.facedFolds / cont : 0.45, 0.45),
+      foldR1: mix(cont1 ? a.ff1 / cont1 : 0.45, 0.45),
+      wtsd: mix(a.flops ? a.wtsd / a.flops : 0.30, 0.30),
+      n: n
+    };
+  }
+  function omField(s, opps) {
+    if (!opps.length) return { vpip: 0.30, aggR: 0.35, foldR: 0.45, foldR1: 0.45, wtsd: 0.30 };
+    const acc = { vpip: 0, aggR: 0, foldR: 0, foldR1: 0, wtsd: 0 };
+    for (const o of opps) { const pr = omProfile(s, o.id); acc.vpip += pr.vpip; acc.aggR += pr.aggR; acc.foldR += pr.foldR; acc.foldR1 += pr.foldR1; acc.wtsd += pr.wtsd; }
+    for (const k in acc) acc[k] /= opps.length;
+    return acc;
+  }
+  /* 本手打到摊牌 (且我在局内) 的概率估计: 街道越深越高, 对手越粘越高 */
+  function showdownProb(e, p) {
+    const s = omStore(e, p.id);
+    const opps = e.activePlayers().filter(x => x.id !== p.id);
+    const f = omField(s, opps);
+    const base = [0.42, 0.50, 0.62, 0.85][e.street] || 0.5;
+    return Math.min(0.95, Math.max(0.15, base * (0.75 + 0.5 * (f.wtsd / 0.30))));
+  }
+
+  /* ---------- 搓牌被抓概率 ----------
+   * 造出的牌 (forgedCode) 与摊牌时亮出的某张牌同 id 即被抓。分三层:
+   * ① 必然被抓: 孪生牌已在公共牌上 / 是我的另一张底牌 / 是已知的未来公共牌
+   *    (透视/预言已锁定要发出的牌) —— 返回 1;
+   * ② 必然安全: 孪生牌已知是死牌 (已知不在任何人手里/牌堆的牌) —— 返回 0;
+   * ③ 其余按"摊牌将亮出的未知牌张数 / 未知牌池"估算: 未来公共牌 +
+   *    每名未弃牌对手按其摊牌倾向折算的底牌张数。 */
+  function forgeRisk(e, p, forgedCode) {
+    /* 规划版: 候选牌尚未生成, 本人底牌同码的情形由 planForge 预先剔除 */
+    const known = collectKnown(e, p);
+    for (const c of e.board) if (codeOf(c) === forgedCode) return 1;
+    for (const k in known.fixed) if (known.fixed[k] === forgedCode) return 1;
+    if (known.dead.has(forgedCode)) return 0;
+    const seen = new Set();
+    p.hole.forEach(c => seen.add(codeOf(c)));
+    e.board.forEach(c => seen.add(codeOf(c)));
+    known.dead.forEach(c => seen.add(c));
+    for (const k in known.fixed) seen.add(known.fixed[k]);
+    const unseen = 52 - seen.size;
+    if (unseen <= 0) return 0;
+    const s = omStore(e, p.id);
+    let shownUnknown = 5 - e.board.length;
+    for (const o of e.activePlayers()) {
+      if (o.id === p.id || o.folded) continue;
+      const pr = omProfile(s, o.id);
+      shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+    }
+    return Math.min(0.95, shownUnknown / unseen);
+  }
+  /* 实战版: 造牌已经在场 (可能在我手里, 也可能被换到别人手里), 按 uid 排除
+   * 造牌本身后, 检查孪生牌是否已在任何将亮出的位置 (公共牌/任何在局者底牌/
+   * 已知的未来公共牌), 其余同规划版按未知亮出张数估算。 */
+  function forgeRiskLive(e, p, forgedCard) {
+    const fc = codeOf(forgedCard);
+    const known = collectKnown(e, p);
+    for (const c of e.board) if (codeOf(c) === fc) return 1;
+    for (const x of e.activePlayers()) {
+      for (const c of x.hole) if (c.uid !== forgedCard.uid && codeOf(c) === fc) return 1;
+    }
+    for (const k in known.fixed) if (known.fixed[k] === fc) return 1;
+    if (known.dead.has(fc)) return 0;
+    const seen = new Set();
+    p.hole.forEach(c => seen.add(codeOf(c)));
+    e.board.forEach(c => seen.add(codeOf(c)));
+    known.dead.forEach(c => seen.add(c));
+    for (const k in known.fixed) seen.add(known.fixed[k]);
+    for (const x of e.activePlayers()) for (const c of x.hole) if (c.forgedBy) seen.add(codeOf(c));
+    const unseen = 52 - seen.size;
+    if (unseen <= 0) return 0;
+    const s = omStore(e, p.id);
+    let shownUnknown = 5 - e.board.length;
+    for (const o of e.activePlayers()) {
+      if (o.id === p.id || o.folded) continue;
+      const pr = omProfile(s, o.id);
+      shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+    }
+    return Math.min(0.95, shownUnknown / unseen);
+  }
+
+  /* ---------- 全员共享权益: Monte Carlo + (可选) 范围加权抽样 ----------
+   * range=true 时按对手本手行动线收窄范围: 翻前加注者按翻前权益强分布抽样
+   * (权重 s^k), 翻后本街加注/跟注者再按其牌与公共牌的契合度倾斜。
+   * opts.holeCodes: 以指定底牌替代本人底牌评估 (搓牌候选评估用)。 */
+  function boardStrength2(c1, c2, boardCodes) {
+    const ranks = boardCodes.map(c => (c >> 2) + 2);
+    const suits = boardCodes.map(c => c & 3);
+    const r1 = (c1 >> 2) + 2, r2 = (c2 >> 2) + 2;
+    let score = 0;
+    if (r1 === r2) score += 0.35;
+    if (ranks.indexOf(r1) >= 0) score += 0.30;
+    if (ranks.indexOf(r2) >= 0) score += 0.30;
+    if (r1 !== r2 && ranks.indexOf(r1) >= 0 && ranks.indexOf(r2) >= 0) score += 0.25;
+    const s1 = c1 & 3, s2 = c2 & 3;
+    const suitCount = suits.filter(x => x === s1).length + (s1 === s2 ? 1 : 0);
+    if (suitCount >= 4) score += 0.20;
+    return Math.min(1, score);
+  }
+  function equityPro(e, p, rnd, iters, opts) {
+    opts = opts || {};
+    const opps = e.activePlayers().filter(x => x.id !== p.id);
+    if (!opps.length) return 1;
+    const known = collectKnown(e, p);
+    const range = !!opts.range;
+    const myCodes = opts.holeCodes ? opts.holeCodes.slice() : p.hole.map(codeOf);
+    const s = range ? omStore(e, p.id) : null;
+    const curOk = !!(s && s.cur && s.cur.hand === e.handIndex);
+    const anyRaised = curOk && opps.some(o => { const r = s.cur.players.get(o.id); return r && r.preRaised; });
+    if (!e.board.length && !opts.holeCodes && !anyRaised && !Object.keys(known.fixed).length) {
+      const r1 = (myCodes[0] >> 2) + 2, r2 = (myCodes[1] >> 2) + 2;
+      const hi = Math.max(r1, r2), lo = Math.min(r1, r2);
+      const suited = (myCodes[0] & 3) === (myCodes[1] & 3) ? 1 : 0;
+      const n = Math.min(8, Math.max(1, opps.length));
+      return PREFLOP_EQ[((hi * 13 + lo) * 2 + suited) * 8 + (n - 1)];
+    }
+    iters = iters || (e.street >= 3 ? 400 : 260);
+    const masked = opts.holeCodes ? {} : (p.maskedSlots || {});
+    const boardCodes = e.board.map(codeOf);
+    const excluded = new Set();
+    myCodes.forEach((c, i) => { if (!masked[i]) excluded.add(c); });
+    boardCodes.forEach(c => excluded.add(c));
+    Object.keys(known.fixed).forEach(k => excluded.add(known.fixed[k]));
+    known.dead.forEach(c => excluded.add(c));
+    const deck = [];
+    for (let c = 0; c < 52; c++) if (!excluded.has(c)) deck.push(c);
+    /* 过牌封顶集合: 本街尚无人下注 (currentBet==0) 时, 在本街行动顺序中位于
+     * 我之前的未弃牌对手必然已经过牌——其范围里基本没有会下注的价值牌 */
+    let capSet = null;
+    if (range && e.street >= 1 && e.currentBet === 0 && e.board.length >= 3 && typeof e.seatedOrder === 'function') {
+      const so = e.seatedOrder().filter(x => !x.folded);
+      if (so.length > 1) {
+        const rot = so.slice(1).concat(so[0]); // 翻后行动顺序: 按钮后第一人先动, 按钮最后
+        const myPos = rot.findIndex(x => x.id === p.id);
+        if (myPos > 0) {
+          capSet = new Set();
+          for (let i = 0; i < myPos; i++) capSet.add(rot[i].id);
+        }
+      }
+    }
+    /* 每名对手的范围参数: k=翻前强度指数, tilt=翻后牌面契合倾斜, cap=过牌封顶 */
+    const params = opps.map(o => {
+      let k = 0, tilt = 0;
+      if (curOk) {
+        const rec = s.cur.players.get(o.id);
+        if (rec) {
+          if (rec.preRaised) k = 2.4;
+          else if (rec.raises > 0) k = 1.6;
+          else if (rec.calls > 0 || rec.preInvested >= e.bigBlind) k = 0.7;
+          if (e.board.length >= 3) {
+            if (rec.streetRaises > 0) tilt = 0.75;
+            else if (rec.calls > 0) tilt = 0.40;
+          }
+        }
+      }
+      const rec2 = curOk ? s.cur.players.get(o.id) : null;
+      return { k: k, tilt: tilt, cap: !!((capSet && capSet.has(o.id)) || (rec2 && rec2.capPrev && e.currentBet === 0)) };
+    });
+    let sum = 0;
+    const my7 = new Array(7), op7 = new Array(7);
+    for (let it = 0; it < iters; it++) {
+      const pool = deck.slice();
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(rnd() * (i + 1));
+        const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+      }
+      let ptr = 0;
+      const draw = () => pool[ptr++];
+      const h1 = masked[0] ? draw() : myCodes[0];
+      const h2 = masked[1] ? draw() : myCodes[1];
+      const bf = boardCodes.slice();
+      for (let idx = boardCodes.length; idx < 5; idx++) {
+        bf.push(known.fixed[idx] != null ? known.fixed[idx] : draw());
+      }
+      my7[0] = h1; my7[1] = h2;
+      for (let b = 0; b < 5; b++) my7[2 + b] = bf[b];
+      const myScore = evalFast7(my7);
+      let beaten = false, tied = 0;
+      for (let oi = 0; oi < opps.length; oi++) {
+        let c1 = draw(), c2 = draw();
+        if (range && (params[oi].k > 0 || params[oi].tilt > 0 || params[oi].cap)) {
+          for (let att = 0; att < 4; att++) {
+            const r1 = (c1 >> 2) + 2, r2 = (c2 >> 2) + 2;
+            const hi = Math.max(r1, r2), lo = Math.min(r1, r2);
+            const suited = (c1 & 3) === (c2 & 3) ? 1 : 0;
+            const s1 = PREFLOP_EQ[((hi * 13 + lo) * 2 + suited) * 8 + 0];
+            let w = Math.pow(Math.max(0.02, s1), params[oi].k);
+            if (params[oi].cap) w *= 1.25 - boardStrength2(c1, c2, bf); // 过牌封顶: 强牌样本多半被拒, 弱牌保留
+            else if (params[oi].tilt > 0) w *= (1 - params[oi].tilt) + params[oi].tilt * boardStrength2(c1, c2, bf);
+            if (rnd() < Math.min(1, w)) break;
+            if (ptr + 1 < pool.length) { c1 = draw(); c2 = draw(); }
+          }
+        }
+        op7[0] = c1; op7[1] = c2;
+        for (let b = 0; b < 5; b++) op7[2 + b] = bf[b];
+        const sc = evalFast7(op7);
+        if (sc > myScore) { beaten = true; break; }
+        if (sc === myScore) tied++;
+      }
+      if (!beaten) sum += 1 / (1 + tied);
+    }
+    return sum / iters;
+  }
+
+  /* ---------- 造牌规划 (createsCard 属性的通用规则): 逐候选算账, 期望为正才造 ----------
+   * EV = (1-被抓率)×搓后权益 − 当前权益 − 被抓率×打到摊牌概率×预计投入占比。
+   * 必然被抓的候选 (孪生牌已亮/已知要亮/就是另一张底牌) 直接剔除——旧版
+   * bestForge 最爱往公共牌同花色点数上凑, 那正是必然被抓的一类。
+   * 候选先按成牌分数粗筛前 6, 再逐个做 MC 权益评估, 控制算力。 */
+  function planForge(e, p, rnd) {
+    if (p.maskedSlots && (p.maskedSlots[0] || p.maskedSlots[1])) return null;
+    const known = collectKnown(e, p);
+    const boardCodes = e.board.map(codeOf);
+    const myCodes = p.hole.map(codeOf);
+    const eqNow = equityPro(e, p, rnd, 90, { range: true });
+    const psd = showdownProb(e, p);
+    const pot = e.potTotal();
+    const futureInv = Math.min(p.chips, pot * 0.9 + e.bigBlind * 8);
+    const invFrac = futureInv / Math.max(1, pot + futureInv + p.totalInvested);
+    const curScore = e.board.length >= 3 ? E.evaluate7([...p.hole, ...e.board]) : null;
+    const cands = [];
+    for (let slot = 0; slot < 2; slot++) {
+      const suitIdx = SUIT_IDX[p.hole[slot].suit];
+      for (let r = 2; r <= 14; r++) {
+        if (r === p.hole[slot].rank) continue;
+        const fc = (r - 2) * 4 + suitIdx;
+        if (boardCodes.indexOf(fc) >= 0) continue;
+        if (myCodes[1 - slot] === fc) continue;
+        let fixedHit = false;
+        for (const k in known.fixed) if (known.fixed[k] === fc) { fixedHit = true; break; }
+        if (fixedHit) continue;
+        let rough = 0;
+        if (e.board.length >= 3) {
+          const hypo = p.hole.map((c, i) => i === slot ? { rank: r, suit: c.suit } : c);
+          rough = cmpScore(E.evaluate7([...hypo, ...e.board]), curScore);
+        } else {
+          const h1 = slot === 0 ? fc : myCodes[0], h2 = slot === 1 ? fc : myCodes[1];
+          const rr1 = (h1 >> 2) + 2, rr2 = (h2 >> 2) + 2;
+          const hi = Math.max(rr1, rr2), lo = Math.min(rr1, rr2);
+          const suited = (h1 & 3) === (h2 & 3) ? 1 : 0;
+          rough = PREFLOP_EQ[((hi * 13 + lo) * 2 + suited) * 8 + 0];
+        }
+        cands.push({ slot: slot, newRank: r, fc: fc, rough: rough });
+      }
+    }
+    cands.sort((a, b) => b.rough - a.rough);
+    let best = null;
+    const top = cands.slice(0, 6);
+    for (const cd of top) {
+      const catchP = known.dead.has(cd.fc) ? 0 : forgeRisk(e, p, cd.fc);
+      let eqF;
+      if (!e.board.length) {
+        const h1 = cd.slot === 0 ? cd.fc : myCodes[0], h2 = cd.slot === 1 ? cd.fc : myCodes[1];
+        const rr1 = (h1 >> 2) + 2, rr2 = (h2 >> 2) + 2;
+        const hi = Math.max(rr1, rr2), lo = Math.min(rr1, rr2);
+        const suited = (h1 & 3) === (h2 & 3) ? 1 : 0;
+        const n = Math.min(8, Math.max(1, e.activePlayers().length - 1));
+        eqF = PREFLOP_EQ[((hi * 13 + lo) * 2 + suited) * 8 + (n - 1)];
+      } else {
+        const holeCodes = myCodes.slice();
+        holeCodes[cd.slot] = cd.fc;
+        eqF = equityPro(e, p, rnd, 70, { range: true, holeCodes: holeCodes });
+      }
+      const ev = (1 - catchP) * eqF - eqNow - catchP * psd * invFrac * 0.9;
+      if (!best || ev > best.ev) best = { slot: cd.slot, newRank: cd.newRank, ev: ev, catchP: catchP };
+    }
+    const thresh = (e.activePlayers().length - 1) <= 2 ? 0.004 : 0.010;
+    return best && best.ev > thresh ? best : null;
+  }
+
   function discardPoolOf(e) {
     const pool = e.discard.slice();
     for (const q of e.players) if (q.folded) for (const c of q.hole) pool.push(c);
     return pool;
   }
+  /* ---------- 回收选牌 (deck 类技能的参数生成) ----------
+   * 弃牌堆口径与引擎一致: discard + 已弃牌玩家的底牌。回收牌放牌堆顶 (下一张
+   * 发出), 按"它作为公共牌加入后对自己牌型的提升"选牌; 翻前退化为凑对优先、
+   * 其次大牌。 */
   function bestRecycle(e, p) {
     const pool = discardPoolOf(e);
     if (!pool.length) return null;
@@ -113,7 +903,6 @@
         const sc = E.evaluate7([...p.hole, ...e.board, c]);
         if (!best || cmpScore(sc, best.score) > 0) best = { cardUid: c.uid, score: sc };
       }
-      // 有提升就回收最好的; 没提升时只在转牌街 (最后机会) 随手回收点数最大的一张搏河牌
       if (best && cmpScore(best.score, cur) > 0) return best.cardUid;
       if (e.street === 2) {
         let top = pool[0];
@@ -122,7 +911,6 @@
       }
       return null;
     }
-    // 无公共牌/翻前: 凑对优先, 其次大牌
     let best = null;
     for (const c of pool) {
       const pair = (c.rank === p.hole[0].rank || c.rank === p.hole[1].rank) ? 100 : 0;
@@ -131,7 +919,8 @@
     }
     return best ? best.cardUid : null;
   }
-  /* v1.9 大军催眠目标: 技能威胁最大的对手 = 其未用主动技能中强度点最高者 (平局取未用技能多者) */
+
+  /* ---------- 技能威胁最大的对手: 未用主动技能中强度点最高者 ---------- */
   function mostThreatening(e, p) {
     let best = null;
     for (const o of e.activePlayers()) {
@@ -148,161 +937,363 @@
     }
     return best ? best.t : null;
   }
+  /* 筹码领先的一名可指向对手 */
+  function chipLeaderTarget(e, p, rnd) {
+    const ts = e.activePlayers().filter(x => canTarget(e, p, x));
+    if (!ts.length) return null;
+    ts.sort((a, b) => b.chips - a.chips);
+    return ts[0];
+  }
 
-  /* ---------- 主动技能策略 (按角色 × 街道) ---------- */
+  /* ---------- 换景选牌 (deck 类技能的参数生成): 逐张评估「换掉这张公共牌」的期望牌力 ----------
+   * 换入的牌是牌堆顶 (未知随机牌), 故对每张公共牌采样替换牌算期望分数,
+   * 与当前分数比增益; 填充位 (未发满 5 张时) 全候选共用同一组, 保证可比。
+   * 副作用 (通用): 回收类技能顶上来的坏牌若已发到我面前且拉低我的牌力,
+   * 会被优先换掉——这是期望门控的自然结果, 不针对任何角色。 */
+  function bestBoardSwap(e, p, rnd) {
+    const boardCodes = e.board.map(codeOf);
+    const myCodes = p.hole.map(codeOf);
+    const known = collectKnown(e, p);
+    const excluded = new Set([...myCodes, ...boardCodes]);
+    known.dead.forEach(c => excluded.add(c));
+    Object.keys(known.fixed).forEach(k => excluded.add(known.fixed[k]));
+    const pool = [];
+    for (let c = 0; c < 52; c++) if (!excluded.has(c)) pool.push(c);
+    if (!pool.length || !boardCodes.length) return { idx: -1, gain: 0, worstIdx: -1 };
+    const fillers = [];
+    const poolCopy = pool.slice();
+    for (let i = boardCodes.length; i < 5; i++) {
+      const j = ri(rnd, poolCopy.length);
+      fillers.push(poolCopy.splice(j, 1)[0]);
+    }
+    const base = [...myCodes, ...boardCodes, ...fillers];
+    const curScore = evalFast7(base.slice(0, 7));
+    let bestIdx = -1, bestGain = 0, worstIdx = -1, worstGain = Infinity;
+    const DRAWS = 20;
+    for (let i = 0; i < boardCodes.length; i++) {
+      let sum = 0;
+      for (let d = 0; d < DRAWS; d++) {
+        const hypo = base.slice(0, 7);
+        hypo[2 + i] = poolCopy.length ? poolCopy[ri(rnd, poolCopy.length)] : pool[ri(rnd, pool.length)];
+        sum += evalFast7(hypo);
+      }
+      const gain = sum / DRAWS - curScore;
+      if (gain > bestGain) { bestGain = gain; bestIdx = i; }
+      if (gain < worstGain) { worstGain = gain; worstIdx = i; }
+    }
+    return { idx: bestIdx, gain: bestGain, worstIdx: worstIdx };
+  }
+
+  /* ---------- 封印选目标 (disrupt 类技能的参数生成): 按「真实价值」而非名义强度点 ----------
+   * 价值由技能属性推导 (对任何封印持有者同一公式): 基础 = 引擎强度点 +
+   * 类别调整 (操控/干扰/牌堆/自身类是改命与造池核心, 情报类不直接伤人
+   * 最低); 回收类 (scalesDiscard) 随弃牌池长大而升值; 需公共牌的技能
+   * (needsBoard) 在翻前打折; 若我本人是显眼目标 (筹码前三或已重仓),
+   * 能打到我的技能 (vsMe 非空) 再加权。结算层折扣 (引擎分层结算的通用
+   * 知识): 封印在 L3 落印, L1/L2 的技能若对方本街已提交会赶在落印前先
+   * 用掉 (封了也白封), L3 同层有竞速风险小折, L4/L5 在落印后结算, 是
+   * 可靠目标。 */
+  function sealTarget(e, p, rnd) {
+    const poolSize = e.discard.length + e.players.filter(x => x.folded).reduce((s, x) => s + x.hole.length, 0);
+    const pot = e.potTotal();
+    /* 「我是显眼目标」要底池成规模或我已实质投入才算数: 翻前小底池时人人
+     * 投入占比都高, 拿它给封印目标加权只会乱集中火力 */
+    const attractive = (e.activePlayers().filter(x => x.id !== p.id && x.chips > p.chips).length <= 2 && pot >= 30 * e.bigBlind) || p.totalInvested >= 8 * e.bigBlind;
+    const CLS_ADJ = { info: -1.2, manip: 0.2, disrupt: 0.5, deck: 0.3, self: 0.3 };
+    let best = null;
+    for (const o of e.activePlayers()) {
+      if (!canTarget(e, p, o)) continue;
+      for (const k of E.ROLES[o.role].skills) {
+        const def = E.SKILLS[k];
+        if (def.kind !== 'active' || !skillReady(o, k)) continue;
+        const kb = SKILL_KB[k] || {};
+        let v = def.power + (CLS_ADJ[E.SKILL_CLASS[k]] || 0);
+        if (kb.scalesDiscard) v += Math.min(3, poolSize * 0.22);
+        if (kb.needsBoard && e.board.length < 3) v -= 0.8;
+        if (kb.vsMe && attractive) v *= 1.15;
+        const lay = def.layer || 3;
+        if (lay < 3) v *= 0.5; else if (lay === 3) v *= 0.85;
+        v *= 0.9 + rnd() * 0.2;
+        if (!best || v > best.v) best = { targetId: o.id, skillKey: k, v: v };
+      }
+    }
+    return best;
+  }
+
+  /* ---------- 主动技能策略 (v4: 完全对称的通用技能决策框架) ----------
+   * 一套框架管全部 25 个主动技能。每个座位的技能决策只由三类输入决定:
+   * (1) 自己技能清单里还可用的技能 (从引擎 ROLES 数据读); (2) SKILL_KB
+   * 的技能属性; (3) 对局状态 (权益/全桌威胁/本人情报/底池/街道)。没有
+   * 按角色分支, 没有按角色写死的参数: 同一组门槛与计分对任何持有同类
+   * 技能的座位自动生效。
+   * 执行顺序由技能属性推导: 抢先手干扰 (能偏移/落空他人本街技能者, 必须
+   * 赶在对手出手的街道) → 早情报 (越早拿越能影响本手决策) → 价值干扰
+   * (封印/情报延迟/蒙眼按通用计分仲裁) → 核心操控/牌堆/自身技能 → 晚
+   * 情报 (揭示技能清单类: 越晚信息越全)。每个技能的动作参数由其参数
+   * 生成器给出 (与技能一一对应, 属"按技能清单分发"的合法用途, 不含
+   * 任何角色判断)。 */
   function aiSkill(Eng, e, id, rnd) {
     rnd = rnd || Math.random;
     const p = e.player(id);
     if (!p || p.folded || p.hole.length < 2) return null;
     const street = e.street;
-    const str = estimateStrength(e, p);
-    const used = k => !!p.skillsUsed[k];
-    const opp = () => randOpp(e, id, rnd);
+    const eq = equity(e, p, rnd, 80);
+    /* 被封印的技能与已用技能同等对待: 提交必被引擎拒绝且白占本街技能位,
+     * 决策时直接跳过 (封印状态在本人视图内合法可见) */
+    const used = k => !!p.skillsUsed[k] || !!(p.sealed && p.sealed[k]);
+    const th = tableThreat(e, p);
+    /* 目标偏移威胁 (由 offsets 属性推导): 在场时指向型大招价值打折 */
+    const offsetLive = anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].offsets);
+    omObserve(e, p);
+    const mine = E.ROLES[p.role].skills.filter(k => E.SKILLS[k].kind === 'active' && !used(k));
+    const has = k => mine.indexOf(k) >= 0;
+    const roll = (p0, p1, p2) => rnd() < (street === 0 ? p0 : street === 1 ? p1 : p2);
 
-    if (p.role === 'gaojin') {
-      // 高进: 翻前优先听声辨点拿情报; 牌差时瞬间换牌; 转牌街把没用掉的技能打出去
-      if (!used('listen') && (street === 0 ? rnd() < 0.92 : rnd() < 0.72)) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'listen', targetId: t.id, slot: ri(rnd, 2) };
-      }
-      if (!used('swap') && (str < 0.55 || street === 2) && rnd() < (street === 2 ? 0.92 : 0.75)) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'swap', mySlot: worstSlot(p), targetId: t.id, targetSlot: ri(rnd, 2) };
-      }
-      if (!used('listen') && street === 2 && rnd() < 0.9) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'listen', targetId: t.id, slot: ri(rnd, 2) };
-      }
-    } else if (p.role === 'axing') {
-      // 阿星: 先透视看下一张; 听牌/成牌边缘时搓牌(有公共牌按最优提升, 翻前凑对); 转牌积极出手
-      if (!used('peek') && (street === 0 ? rnd() < 0.8 : rnd() < 0.6)) return { type: 'peek' };
-      if (!used('forge')) {
-        const f = bestForge(e, p);
-        if (f && rnd() < (e.board.length >= 3 ? 0.85 : 0.55)) return { type: 'forge', slot: f.slot, newRank: f.newRank };
-      }
-      if (!used('peek') && street === 2 && rnd() < 0.85) return { type: 'peek' };
-      if (!used('forge') && street === 2) {
-        const f2 = bestForge(e, p);
-        if (f2 && rnd() < 0.75) return { type: 'forge', slot: f2.slot, newRank: f2.newRank };
-      }
-    } else if (p.role === 'xiaodao') {
-      // 陈小刀: 手牌差时飞牌换底搏一搏; 翻前偶尔控牌洗牌搅局; 转牌街兜底用掉
-      if (!used('redraw') && p.hole[worstSlot(p)].rank <= 8 && rnd() < 0.75) return { type: 'redraw', slot: worstSlot(p) };
-      if (!used('shuffle') && rnd() < (street === 0 ? 0.35 : 0.45)) return { type: 'shuffle' };
-      if (!used('redraw') && str < 0.55 && rnd() < 0.75) return { type: 'redraw', slot: worstSlot(p) };
-      if (!used('shuffle') && street === 2 && rnd() < 0.7) return { type: 'shuffle' };
-    } else if (p.role === 'shiyijian') {
-      // 石一坚: 翻前先预言标记攒情报(多标河牌); 有公共牌后, 桌面有对自己不利的小牌时魔术换景换掉它
-      if (!used('prophecy') && rnd() < (street === 0 ? 0.85 : 0.6)) {
-        return { type: 'prophecy', pos: rnd() < 0.65 ? 'river' : 'turn' };
-      }
-      if (!used('boardswap') && e.board.length >= 3 && rnd() < 0.7) {
-        // 换掉公共牌里点数最低的一张 (对自己牌型帮助最小的那张)
-        let bi = 0;
-        for (let i = 1; i < e.board.length; i++) if (e.board[i].rank < e.board[bi].rank) bi = i;
-        if (e.board[bi].rank <= 9 || str < 0.45) return { type: 'boardswap', boardIdx: bi };
-      }
-      if (!used('prophecy') && street === 2 && rnd() < 0.85) return { type: 'prophecy', pos: 'river' };
-    } else if (p.role === 'chenjincheng') {
-      // 陈金城: 翻前记号眼悄悄拿花色情报; 3 人以上时借刀换牌搅局 (专挑筹码多的两家下手)
-      if (!used('markeye') && rnd() < (street === 0 ? 0.85 : 0.6)) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'markeye', targetId: t.id, slot: ri(rnd, 2) };
-      }
-      if (!used('borrowknife') && street >= 1 && rnd() < 0.7) {
-        const ts = e.activePlayers().filter(x => canTarget(e, p, x));
-        if (ts.length >= 2) {
-          const a = ts[ri(rnd, ts.length)];
-          const rest = ts.filter(x => x.id !== a.id);
-          const b = rest[ri(rnd, rest.length)];
-          return { type: 'borrowknife', targetId: a.id, slot: ri(rnd, 2), target2Id: b.id, slot2: ri(rnd, 2) };
-        }
-      }
-      if (!used('markeye') && street === 2 && rnd() < 0.85) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'markeye', targetId: t.id, slot: ri(rnd, 2) };
-      }
-    } else if (p.role === 'qimeng') {
-      // 绮梦: 优先封掉对手最强的未用主动技能 (公开威慑); 梦境干扰拖住情报型对手的节奏
-      if (!used('seal') && rnd() < (street === 0 ? 0.75 : 0.6)) {
-        let best = null;
-        for (const o of e.activePlayers()) {
-          if (!canTarget(e, p, o)) continue;
-          for (const k of E.ROLES[o.role].skills) {
-            const def = E.SKILLS[k];
-            if (def.kind !== 'active' || o.skillsUsed[k] || (o.sealed && o.sealed[k])) continue;
-            if (!best || def.power > best.power) best = { targetId: o.id, skillKey: k, power: def.power };
-          }
-        }
-        if (best) return { type: 'seal', targetId: best.targetId, skillKey: best.skillKey };
-      }
-      if (!used('dreamfog') && rnd() < 0.7) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'dreamfog', targetId: t.id };
-      }
-      if (!used('seal') && street === 2 && rnd() < 0.8) {
-        const t = randTarget(e, p, rnd);
-        if (t) {
-          const cand = E.ROLES[t.role].skills.find(k => E.SKILLS[k].kind === 'active' && !t.skillsUsed[k] && !(t.sealed && t.sealed[k]));
-          if (cand) return { type: 'seal', targetId: t.id, skillKey: cand };
-        }
-      }
-    } else if (p.role === 'longwu') {
-      // 龙五: 观察入微越晚越值钱 (对手用掉的技能越多清单越长); 死亡凝视留给筹码最多/最有威胁的对手
-      if (!used('observe') && street >= 1 && rnd() < 0.8) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'observe', targetId: t.id };
-      }
-      if (!used('deathstare') && rnd() < (street === 0 ? 0.55 : 0.7)) {
-        const ts = e.activePlayers().filter(x => canTarget(e, p, x));
-        if (ts.length) {
-          ts.sort((a, b) => b.chips - a.chips);
-          return { type: 'deathstare', targetId: ts[0].id };
-        }
-      }
-      if (!used('observe') && rnd() < 0.6) {
-        const t = randTarget(e, p, rnd); if (t) return { type: 'observe', targetId: t.id };
-      }
-    } else if (p.role === 'sanshu') {
-      // 三叔: 唯一主动是废牌回收 (耳听八方/狗屎运都是被动, 无需策略)。
-      // 弃牌堆要等有人弃牌/换景后才有货, 所以翻前基本用不出, 翻牌起积极回收对自己有利的弃牌。
-      if (!used('recycle') && street >= 1 && rnd() < 0.85) {
-        const uid = bestRecycle(e, p);
-        if (uid != null) return { type: 'recycle', cardUid: uid };
-      }
-      if (!used('recycle') && street === 2 && rnd() < 0.9) {
-        const uid2 = bestRecycle(e, p);
-        if (uid2 != null) return { type: 'recycle', cardUid: uid2 };
-      }
-    } else if (p.role === 'dajun') {
-      // 大军: 催眠指向技能威胁最大的对手 (废掉他本街的技能瞄准); 蒙眼指向筹码领先者, 让他盲打一街
-      if (!used('hypnosis') && rnd() < (street === 0 ? 0.8 : 0.7)) {
-        const t = mostThreatening(e, p); if (t) return { type: 'hypnosis', targetId: t.id };
-      }
-      if (!used('blindfold') && street >= 1 && rnd() < 0.75) {
-        const ts = e.activePlayers().filter(x => canTarget(e, p, x));
-        if (ts.length) {
-          ts.sort((a, b) => b.chips - a.chips);
-          return { type: 'blindfold', targetId: ts[0].id, slot: ri(rnd, 2) };
-        }
-      }
-      if (!used('hypnosis') && street === 2 && rnd() < 0.85) {
-        const t = mostThreatening(e, p); if (t) return { type: 'hypnosis', targetId: t.id };
-      }
+    /* ---- 情报类 (指向对手): 目标基准由揭示内容推导 ----
+     * 点数情报 → 挑筹码最厚者 (换牌/压榨的潜在收益最大); 花色情报 → 挑
+     * 已投入最深者; 技能清单情报 → 挑剩余威胁最大者。 */
+    function planInfoOpp(k) {
+      const rv = (SKILL_KB[k] || {}).reveal;
+      const base = rv === 'skills' ? 'threat' : rv === 'suit' ? 'invested' : 'chips';
+      const t = pickTarget(e, p, rnd, { cls: 'info', base: base });
+      if (!t) return null;
+      return rv === 'skills' ? { type: k, targetId: t.id } : { type: k, targetId: t.id, slot: ri(rnd, 2) };
+    }
+    function planListen() { return roll(0.94, 0.90, 0.90) ? planInfoOpp('listen') : null; }
+    function planMarkeye() { return roll(0.90, 0.72, 0.85) ? planInfoOpp('markeye') : null; }
+    function planObserve() { return roll(0.50, 0.92, 0.92) ? planInfoOpp('observe') : null; }
+    function planPeek() { return roll(0.97, 0.85, 0.90) ? { type: 'peek' } : null; }
+    function planProphecy() {
+      if (!roll(0.90, 0.85, 0.85)) return null;
+      return { type: 'prophecy', pos: street === 2 ? 'river' : (rnd() < 0.65 ? 'river' : 'turn') };
     }
 
-    /* 兜底: 到了转牌街(最后一个技能街)本手还没用过任何技能, 强制打出一张能用的主动技能,
-       保证 AI 一手至少有技能存在感(仍完全遵守每手一次/每街一个的规则)。 */
+    /* ---- 抢先手干扰: 催眠挑本街最可能出手者 (剩余威胁总量最大);
+     * 凝视只给真有操控威胁的人 (对方操控已用完时凝视纯属浪费) ---- */
+    function planHypnosis() {
+      let best = null;
+      for (const o of e.activePlayers()) {
+        if (!canTarget(e, p, o)) continue;
+        const tt = th.per.get(o.id);
+        if (!tt || tt.total <= 0) continue;
+        const s = tt.total * 100 + o.chips * 0.2;
+        if (!best || s > best.s) best = { t: o, s: s };
+      }
+      if (best && roll(0.97, 0.93, 0.93)) return { type: 'hypnosis', targetId: best.t.id };
+      if (!best && street === 2 && rnd() < 0.88) {
+        const t = mostThreatening(e, p);
+        if (t) return { type: 'hypnosis', targetId: t.id };
+      }
+      return null;
+    }
+    function planDeathstare() {
+      let best = null;
+      for (const o of e.activePlayers()) {
+        if (!canTarget(e, p, o)) continue;
+        const tt = th.per.get(o.id);
+        if (!tt || tt.manip <= 0) continue;
+        const s = tt.manip * 100 + o.totalInvested * 2 + o.chips * 0.2;
+        if (!best || s > best.s) best = { t: o, s: s };
+      }
+      if (best && roll(0.86, 0.85, 0.85)) return { type: 'deathstare', targetId: best.t.id };
+      if (!best && street === 2 && rnd() < 0.3) {
+        const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'threat' });
+        if (t) return { type: 'deathstare', targetId: t.id };
+      }
+      return null;
+    }
+
+    /* ---- 价值干扰仲裁 (封印/情报延迟/蒙眼): 同组内按通用计分选一 ----
+     * 封印分数 = sealTarget 的属性推导价值; 情报延迟 = 4.1 (只要还有人
+     * 的情报可雾就恒定高价值); 蒙眼 = 3.4。封印的特殊情形 (属性推导):
+     * 若要封的技能在全桌只有一名持有者、且目标偏移威胁在场, 封印一旦
+     * 被偏移必落空 (偏到的座位没有这个技能), 而情报延迟落到任何有情报
+     * 的座位都成立 (offsetRobust) —— 翻前七成概率先放延迟, 封印留到
+     * 偏移威胁用掉后的街道反而更稳。 */
+    function fogTarget() {
+      let best = null;
+      for (const o of e.activePlayers()) {
+        if (!canTarget(e, p, o)) continue;
+        let pw = 0;
+        for (const k of E.ROLES[o.role].skills) {
+          if (E.SKILL_CLASS[k] === 'info' && skillReady(o, k)) pw = Math.max(pw, E.SKILLS[k].power);
+        }
+        if (pw <= 0) continue;
+        const s = pw * 100 + o.chips * 0.2;
+        if (!best || s > best.s) best = { t: o, s: s };
+      }
+      return best ? best.t : null;
+    }
+    function planDisruptValue() {
+      const cands = [];
+      if (has('seal')) { const sv = sealTarget(e, p, rnd); if (sv) cands.push({ kind: 'seal', score: sv.v, sv: sv }); }
+      if (has('dreamfog')) { const ft = fogTarget(); if (ft) cands.push({ kind: 'dreamfog', score: 4.1, t: ft }); }
+      if (has('blindfold')) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'invested' }); if (t) cands.push({ kind: 'blindfold', score: 3.4, t: t }); }
+      if (!cands.length) return null;
+      cands.sort((a, b) => b.score - a.score);
+      const top = cands[0];
+      if (top.kind === 'seal' && street === 0 && offsetLive) {
+        const holders = e.activePlayers().filter(x => E.ROLES[x.role].skills.indexOf(top.sv.skillKey) >= 0).length;
+        const fog = cands.find(c => c.kind === 'dreamfog');
+        if (holders <= 1 && fog && rnd() < 0.7) return { type: 'dreamfog', targetId: fog.t.id };
+      }
+      /* 按分数顺序逐个尝试: 高分技能的概率门没过, 同街改试下一候选
+       * (本街技能位只有一个, 浪费掉比用次优技能更亏) —— 全组统一规则 */
+      for (const c of cands) {
+        if (c.kind === 'seal') {
+          if (roll(0.85, 0.92, 0.95)) return { type: 'seal', targetId: c.sv.targetId, skillKey: c.sv.skillKey };
+        } else if (c.kind === 'dreamfog') {
+          if (rnd() < 0.93) return { type: 'dreamfog', targetId: c.t.id };
+        } else if (roll(0.50, 0.92, 0.92)) {
+          return { type: 'blindfold', targetId: c.t.id, slot: ri(rnd, 2) };
+        }
+      }
+      return null;
+    }
+
+    /* ---- 核心技能 ---- */
+    function planSwap() {
+      if (!(eq < 0.72 || street === 2)) return null;
+      let pr = street === 2 ? 0.92 : 0.93;
+      if (offsetLive && street < 2) pr *= 0.85; // 偏移未用: 换牌可能被偏走, 价值打折 (最后一街不再让)
+      if (rnd() >= pr) return null;
+      /* 优先打本人情报确认过大牌的目标 (情报条目带 rank 即点数情报);
+       * 目标若正凝视着我, 换牌必落空, 改挑别人, 不白白消耗 */
+      const intelHit = (p.intel || []).find(i => !i.stale && i.rank != null && i.rank >= 11 &&
+        canTarget(e, p, e.player(i.targetId)));
+      if (intelHit && !(p.staredBy && p.staredBy[intelHit.targetId])) {
+        return { type: 'swap', mySlot: worstSlot(p), targetId: intelHit.targetId, targetSlot: intelHit.slot };
+      }
+      const t = pickTarget(e, p, rnd, { cls: 'manip', base: 'invested' });
+      return t ? { type: 'swap', mySlot: worstSlot(p), targetId: t.id, targetSlot: ri(rnd, 2) } : null;
+    }
+    function planForgeAct() {
+      const plan = planForge(e, p, rnd);
+      return plan ? { type: 'forge', slot: plan.slot, newRank: plan.newRank } : null;
+    }
+    function planRedraw() {
+      if ((eq < 0.42 || p.hole[worstSlot(p)].rank <= 7) && rnd() < 0.85) return { type: 'redraw', slot: worstSlot(p) };
+      if (eq < 0.5 && rnd() < 0.75) return { type: 'redraw', slot: worstSlot(p) };
+      return null;
+    }
+    function planShuffle() {
+      let pr = street === 2 ? 0.7 : street === 0 ? 0.45 : 0.55;
+      /* 桌上有未用的「依赖牌堆顺序」情报技能 (deckPeek) 时, 洗牌能洗乱
+       * 其标记落点, 价值上调 —— 由属性推导, 对任何洗牌持有者生效 */
+      if (anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].deckPeek)) pr += 0.15;
+      return rnd() < pr ? { type: 'shuffle' } : null;
+    }
+    function planBoardswap() {
+      if (e.board.length < 3 || rnd() >= 0.88) return null;
+      const bs = bestBoardSwap(e, p, rnd);
+      if (bs.idx >= 0 && (eq < 0.75 || street === 2)) return { type: 'boardswap', boardIdx: bs.idx };
+      /* 最后一街且牌面实在差: 换掉最拖后腿的一张碰运气 */
+      if (bs.worstIdx >= 0 && street === 2 && eq < 0.5 && rnd() < 0.5) return { type: 'boardswap', boardIdx: bs.worstIdx };
+      return null;
+    }
+    function planRecycle() {
+      if (street < 1) return null;
+      const uid = bestRecycle(e, p);
+      if (uid != null && rnd() < 0.95) return { type: 'recycle', cardUid: uid };
+      if (uid == null && rnd() < 0.8) {
+        const pool = discardPoolOf(e);
+        if (pool.length) {
+          let top = pool[0];
+          for (const c of pool) if (c.rank > top.rank) top = c;
+          return { type: 'recycle', cardUid: top.uid };
+        }
+      }
+      return null;
+    }
+    function borrowLegs() {
+      const legs = [];
+      for (const o of e.activePlayers()) {
+        if (!canTarget(e, p, o)) continue;
+        if (p.staredBy && p.staredBy[o.id]) continue; // 被凝视的腿必落空
+        let s = o.totalInvested * 2 + o.chips * 0.3;
+        if (defenseCover(o).indexOf('manip') >= 0) s *= 0.35; // 带操控防御的腿可能整单失败
+        if (hasDeflect(o)) s *= 0.5;                            // 改指被动可能把一腿弹飞
+        s *= 0.85 + rnd() * 0.3;
+        legs.push({ o: o, s: s });
+      }
+      legs.sort((a, b) => b.s - a.s);
+      return legs;
+    }
+    function planBorrowknife() {
+      if (!roll(0.45, 0.90, 0.90)) return null;
+      const legs = borrowLegs();
+      if (legs.length < 2) return null;
+      return { type: 'borrowknife', targetId: legs[0].o.id, slot: ri(rnd, 2), target2Id: legs[1].o.id, slot2: ri(rnd, 2) };
+    }
+
+    /* ---- 兜底参数生成 (转牌街整手还没用过任何技能时强制打出一张) ---- */
+    function forcedAction(k) {
+      const tC = pickTarget(e, p, rnd, { cls: 'info', base: 'chips' }) || randTarget(e, p, rnd);
+      switch (k) {
+        case 'listen': case 'markeye':
+          return tC ? { type: k, targetId: tC.id, slot: ri(rnd, 2) } : null;
+        case 'observe':
+          return tC ? { type: 'observe', targetId: tC.id } : null;
+        case 'peek': return { type: 'peek' };
+        case 'prophecy': return { type: 'prophecy', pos: 'river' };
+        case 'dreamfog': return tC ? { type: 'dreamfog', targetId: tC.id } : null;
+        case 'seal': { const sv = sealTarget(e, p, rnd); return sv ? { type: 'seal', targetId: sv.targetId, skillKey: sv.skillKey } : null; }
+        case 'blindfold': return tC ? { type: 'blindfold', targetId: tC.id, slot: ri(rnd, 2) } : null;
+        case 'hypnosis': { const t = mostThreatening(e, p); return t ? { type: 'hypnosis', targetId: t.id } : null; }
+        case 'deathstare': { const t = mostThreatening(e, p); return t ? { type: 'deathstare', targetId: t.id } : null; }
+        case 'swap': {
+          const t = pickTarget(e, p, rnd, { cls: 'manip', base: 'chips' }) || randTarget(e, p, rnd);
+          return t ? { type: 'swap', mySlot: worstSlot(p), targetId: t.id, targetSlot: ri(rnd, 2) } : null;
+        }
+        case 'forge': { const f = bestForge(e, p); return f ? { type: 'forge', slot: f.slot, newRank: f.newRank } : null; }
+        case 'redraw': return { type: 'redraw', slot: worstSlot(p) };
+        case 'shuffle': return { type: 'shuffle' };
+        case 'boardswap': {
+          const bs = bestBoardSwap(e, p, rnd);
+          if (bs.idx >= 0) return { type: 'boardswap', boardIdx: bs.idx };
+          return bs.worstIdx >= 0 ? { type: 'boardswap', boardIdx: bs.worstIdx } : null;
+        }
+        case 'recycle': { const uid = bestRecycle(e, p); return uid != null ? { type: 'recycle', cardUid: uid } : null; }
+        case 'borrowknife': {
+          const legs = borrowLegs();
+          return legs.length >= 2 ? { type: 'borrowknife', targetId: legs[0].o.id, slot: ri(rnd, 2), target2Id: legs[1].o.id, slot2: ri(rnd, 2) } : null;
+        }
+      }
+      return null;
+    }
+
+    /* ---- 主流程: 按属性推导的组序依次尝试 ---- */
+    if (has('hypnosis')) { const a = planHypnosis(); if (a) return a; }
+    if (has('deathstare')) { const a = planDeathstare(); if (a) return a; }
+    if (has('listen')) { const a = planListen(); if (a) return a; }
+    if (has('markeye')) { const a = planMarkeye(); if (a) return a; }
+    if (has('peek')) { const a = planPeek(); if (a) return a; }
+    if (has('prophecy')) { const a = planProphecy(); if (a) return a; }
+    { const a = planDisruptValue(); if (a) return a; }
+    if (has('recycle')) { const a = planRecycle(); if (a) return a; }
+    if (has('swap')) { const a = planSwap(); if (a) return a; }
+    if (has('forge')) { const a = planForgeAct(); if (a) return a; }
+    if (has('redraw')) { const a = planRedraw(); if (a) return a; }
+    if (has('boardswap')) { const a = planBoardswap(); if (a) return a; }
+    if (has('borrowknife')) { const a = planBorrowknife(); if (a) return a; }
+    if (has('shuffle')) { const a = planShuffle(); if (a) return a; }
+    if (has('observe')) { const a = planObserve(); if (a) return a; }
+
+    /* 兜底: 转牌街 (最后一个技能街) 本手还没用过任何技能时强制打出一张 */
     if (street === 2 && usedCount(p) === 0) {
-      const t = randTarget(e, p, rnd);
-      if (p.role === 'gaojin' && t) return { type: 'listen', targetId: t.id, slot: ri(rnd, 2) };
-      if (p.role === 'axing') return { type: 'peek' };
-      if (p.role === 'xiaodao') return { type: 'shuffle' };
-      if (p.role === 'shiyijian') return { type: 'prophecy', pos: 'river' };
-      if (p.role === 'chenjincheng' && t) return { type: 'markeye', targetId: t.id, slot: ri(rnd, 2) };
-      if (p.role === 'qimeng' && t) return { type: 'dreamfog', targetId: t.id };
-      if (p.role === 'longwu' && t) return { type: 'observe', targetId: t.id };
-      if (p.role === 'sanshu') { const uid = bestRecycle(e, p); if (uid != null) return { type: 'recycle', cardUid: uid }; }
-      if (p.role === 'dajun' && t) return { type: 'hypnosis', targetId: t.id };
+      const order = ['hypnosis', 'deathstare', 'listen', 'markeye', 'peek', 'prophecy',
+        'seal', 'dreamfog', 'blindfold', 'recycle', 'swap', 'forge', 'redraw',
+        'boardswap', 'borrowknife', 'shuffle', 'observe'];
+      for (const k of order) {
+        if (!has(k)) continue;
+        const a = forcedAction(k);
+        if (a) return a;
+      }
     }
     return null;
   }
 
-  /* ---------- 将计就计待决 (v1.8): 返回 true=保留换来的牌, false=换回原牌 ----------
-   * 陈金城本人知道两张牌 (原牌现在对方手里), 按牌力比较: 有公共牌时比 7 张评估, 翻前比点数和 (对子加权)。 */
+  /* ---------- 将计就计待决: true=保留换来的牌, false=换回原牌 (按牌力/权益比较) ---------- */
   function aiChoice(Eng, e, id, rnd) {
     const p = e.player(id);
     if (!p || !p.pendingChoice) return true;
@@ -319,22 +1310,210 @@
     return sum(back) > sum(p.hole) ? false : true;
   }
 
-  /* ---------- 下注策略 ---------- */
+  /* ---------- 全员共享下注大脑 (v4: 九人同脑, 零角色分支) ----------
+   * 范围化权益 (equityPro) + 对手建模画像调制 (粘人少诈唬多价值/易弃多偷池/
+   * 激进收紧跟注) + 位置感知持续下注 + 下注尺度分档 + SPR 规划 + 跟注纪律。
+   * 九名 AI 共用同一函数与同一参数; 差异只来自各自的对手模型样本与牌局状态。
+   * 造牌被抓折损段对"本人名下有造牌在局内"的任何玩家通用生效 (状态驱动:
+   * 以引擎的 forgedBy 责任标记为准, 与持有者是谁无关)。 */
+  function aiBetPro(e, p, rnd) {
+    omObserve(e, p);
+    /* 指控时机 (v3 游戏理解层——这是技能行动分支, 非扑克决策): 证据是引擎
+     * 按本人合法已知牌面算出的铁证, 成立即强制造牌者弃牌、没收其全部已
+     * 投入。时机: 只剩造牌者一人时立即指控 = 直接赢池; 他投入越深没收越
+     * 肥, 投入深/转牌/河牌积极指控; 投入尚浅且街早时按概率留一手让他继续
+     * 送钱 (我若弃牌证据即作废, 留不留由后续行动自然决定)。造牌者已弃牌
+     * 时证据是空的, 不浪费本手指控次数。 */
+    if (p.evidence && !p.accuseUsed) {
+      const off = e.player(p.evidence.offenderId);
+      if (off && !off.folded) {
+        const aliveN = e.activePlayers().length - 1;
+        const offInvBB = off.totalInvested / Math.max(1, e.bigBlind);
+        let ap = 0.45;
+        if (aliveN <= 1) ap = 1;
+        else if (offInvBB >= 15) ap = 0.95;
+        else if (e.street === 3) ap = 0.9;
+        else if (e.street === 2) ap = 0.7;
+        if (rnd() < ap) return { type: 'accuse' };
+      }
+    }
+    const call = e.callAmount(p.id);
+    const pot = e.potTotal();
+    const stack = p.chips;
+    const maxTo = p.streetBet + stack;
+    const minTo = e.minRaiseTo();
+    const street = e.street;
+    const opps = e.activePlayers().filter(x => x.id !== p.id);
+    const oppsN = opps.length;
+    const s = omStore(e, p.id);
+    const field = omField(s, opps);
+    const eq = equityPro(e, p, rnd, 0, { range: true });
+    /* 造牌风险折损: 本人造的牌只要还在局内 (自己或别人手里), 摊牌被抓
+     * 判负的风险就由本人承担; 河牌跟注=必到摊牌, 折损全额计入。 */
+    let catchP = 0;
+    for (const x of e.activePlayers()) for (const c of x.hole) {
+      if (c.forgedBy === p.id) catchP = Math.max(catchP, forgeRiskLive(e, p, c));
+    }
+    const psd = street >= 3 ? 1 : showdownProb(e, p);
+    const eqEff = eq * (1 - catchP * psd);
+    const late = lateness(e, p);
+    const draws = drawInfo(e, p);
+    const hasDraw = draws.flushDraw || draws.straightDraw;
+    const investedFrac = p.totalInvested / Math.max(1, p.totalInvested + stack);
+    const spr = stack / Math.max(1, pot);
+    const bluffScale = Math.max(0, Math.min(1.8, (field.foldR - 0.30) * 3)) * (field.wtsd > 0.45 ? 0.35 : 1);
+
+    function rawRaise(targetTo) {
+      if (maxTo < minTo) return null;
+      const amt = Math.max(minTo, Math.min(maxTo, Math.round(targetTo)));
+      return { type: 'raise', amount: amt };
+    }
+    function tryRaise(targetTo) {
+      const r = rawRaise(targetTo);
+      if (!r) return null;
+      const amt = r.amount;
+      if (amt >= maxTo && eqEff < 0.92 && maxTo > pot * 4) return null;
+      if (amt > maxTo * 0.45 && eqEff < 0.88) return null;
+      if (investedFrac > 0.35 && eqEff < 0.93) return null;
+      if (investedFrac > 0.15 && amt > maxTo * 0.3 && eqEff < 0.88) return null;
+      if (catchP >= 0.3 && investedFrac > 0.3 && eqEff < 0.9) return null; // 造牌在身: 不主动把池子做大
+      return r;
+    }
+
+    /* 必然被抓: 摊牌必判负, 只剩把所有人打跑或止损 */
+    if (catchP >= 0.99) {
+      if (call === 0) {
+        if (oppsN <= 3 && field.foldR > 0.42 && rnd() < 0.75) {
+          const r = rawRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.6));
+          if (r) return r;
+        }
+        return { type: 'check' };
+      }
+      if (oppsN <= 2 && field.foldR > 0.55 && rnd() < 0.4) {
+        const r = rawRaise(e.currentBet + Math.max(call * 2, pot * 0.8));
+        if (r) return r;
+      }
+      return { type: 'fold' };
+    }
+
+    if (call === 0) {
+      if (street === 0) {
+        const fair = 1 / (oppsN + 1);
+        if (eq >= fair + (late > 0.6 ? 0.09 : 0.16)) {
+          const r = tryRaise(e.bigBlind * 3);
+          if (r) return r;
+        }
+        return { type: 'check' };
+      }
+      /* 持续下注: 翻前是我加注的, 翻牌圈主动续攻 (干面高频/湿面挑牌) */
+      if (street === 1 && s.cur && s.cur.myRaisedPreflop && oppsN <= 3 && eqEff < 0.62) {
+        const suitCount = {};
+        for (const c of e.board) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
+        const wetSuit = Math.max(...Object.values(suitCount)) >= 3;
+        const rs = e.board.map(c => c.rank).sort((a, b) => a - b);
+        const connected = (rs[1] - rs[0] <= 2) || (rs[2] - rs[1] <= 2);
+        const dry = !wetSuit && !connected;
+        const cbScale = Math.max(0, Math.min(1.6, (field.foldR1 - 0.25) * 2.2)); // 按翻牌专属弃牌率缩放持续下注
+        if ((dry && rnd() < 0.7 * (0.3 + 0.7 * Math.min(1, cbScale))) || (hasDraw && rnd() < 0.5 * (0.35 + 0.65 * Math.min(1, cbScale)))) {
+          const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.55));
+          if (r) return r;
+        }
+      }
+      /* 造牌在身且被抓风险不低: 倾向于现在就用下注结束战斗 (无摊牌无判定) */
+      if (catchP >= 0.3 && field.foldR > 0.5 && oppsN <= 3 && rnd() < 0.5) {
+        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.6));
+        if (r) return r;
+      }
+      const vt = 0.50 + 0.025 * oppsN + (street === 3 ? 0.03 : 0) - (field.wtsd > 0.42 ? 0.04 : 0) + (street === 2 && field.wtsd > 0.35 ? 0.05 : 0);
+      const sizeMul = field.wtsd > 0.45 ? 1.3 : 1; // 对跟注站: 价值下注打得更肥
+      if (eqEff >= vt + 0.15) { const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * (eqEff >= 0.86 ? 1.6 : 0.9) * sizeMul)); if (r) return r; }
+      if (eqEff >= vt) { const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * (street === 3 ? 0.55 : 0.6) * sizeMul)); if (r && rnd() < 0.85) return r; }
+      if (hasDraw && street < 3 && eqEff >= 0.30 && rnd() < 0.28 * (0.5 + 0.5 * bluffScale)) {
+        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.65)); if (r) return r;
+      }
+      if (eqEff < 0.32 && (late > 0.6 || oppsN <= 2) && rnd() < 0.10 * bluffScale) {
+        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.55)); if (r) return r;
+      }
+      return { type: 'check' };
+    }
+
+    /* ---- 面对下注 ---- */
+    if (street === 0 && e.currentBet <= e.bigBlind) {
+      const fair = 1 / (oppsN + 1);
+      const openThresh = fair + (late > 0.6 ? 0.06 : 0.125) - (field.foldR > 0.52 ? 0.035 : 0);
+      if (eq >= openThresh + 0.14) { const r = tryRaise(e.bigBlind * 4); if (r) return r; }
+      if (eq >= openThresh) { const r = tryRaise(e.bigBlind * 3); if (r) return r; }
+      if (call <= e.bigBlind && eq >= fair + 0.075 && (late > 0.4 || p.streetBet > 0)) return { type: 'call' };
+      if (p.streetBet > 0 && call <= e.bigBlind && eq >= fair - 0.03) return { type: 'call' };
+      return { type: 'fold' };
+    }
+    /* 翻前面对加注: 教科书纪律——继续范围必须明显强于赔率, 3bet 只用强权益,
+     * 面对 3bet 只用接近坚果的权益 4bet/跟注, 不为已经投入的盲注恋战。
+     * 下注者位置修正: 前位加注范围更紧 (继续更严), 后位加注范围更宽 (可剥削) */
+    if (street === 0 && e.currentBet > e.bigBlind) {
+      const potOdds0 = call / (pot + call);
+      const lvl = e.currentBet / e.bigBlind;
+      let bettorLate = 0.5;
+      for (const o of opps) if (o.streetBet === e.currentBet && !o.folded) { bettorLate = lateness(e, o); break; }
+      const posAdj = bettorLate < 0.35 ? 0.06 : (bettorLate > 0.65 ? -0.04 : 0);
+      if (lvl >= 6.5) {
+        if (eq >= 0.68 + posAdj) { const r = tryRaise(e.currentBet * 2.4); if (r) return r; }
+        if (eq >= 0.55 + potOdds0 * 0.3 + posAdj) return { type: 'call' };
+        return { type: 'fold' };
+      }
+      let tt = (lvl <= 3.5 && late > 0.55 ? (field.foldR > 0.55 ? 0.54 : 0.565) : 0.60) + posAdj;
+      if (bettorLate > 0.65 && p.streetBet > 0 && lvl <= 3.5) tt = Math.min(tt, 0.47); // 盲位再偷: 后位开局者面对 3bet 的弃牌率极高
+      if (eq >= tt) { const r = tryRaise(e.currentBet * 3); if (r) return r; }
+      const need = potOdds0 + 0.09 + (late < 0.4 ? 0.03 : 0) + (late < 0.35 && p.streetBet === 0 ? 0.05 : 0) - (p.streetBet > 0 ? 0.03 : 0) + posAdj;
+      if (eq >= need) return { type: 'call' };
+      return { type: 'fold' };
+    }
+    const potOdds = call / (pot + call);
+    const eqBet = eqEff - Math.min(street === 3 ? 0.26 : 0.20, 0.05 + (e.currentBet > pot ? 0.07 : 0) + (call > stack * 0.15 ? 0.04 : 0) + (call > pot * 0.5 ? 0.04 : 0) + (street === 3 ? 0.04 : 0));
+    const raiseWar = e.currentBet > pot;
+    /* 价值加注 (对激进场偶尔用跟注设套, 不把对方吓跑) */
+    if (eqBet >= (raiseWar ? 0.86 : 0.74) && rnd() < 0.85) {
+      if (!(eqBet >= 0.9 && field.aggR > 0.5 && rnd() < 0.3)) {
+        const r = tryRaise(e.currentBet + Math.max(call, pot * 0.75));
+        if (r) return r;
+      } else {
+        return { type: 'call' };
+      }
+    }
+    if (eqBet >= 0.88) { const r = tryRaise(e.currentBet + Math.max(call, pot * 1.2)); if (r) return r; }
+    if (!raiseWar && hasDraw && street > 0 && street < 3 && eqBet >= 0.33 && eqBet < 0.62 && rnd() < 0.20 * (0.5 + 0.5 * bluffScale)) {
+      const r = tryRaise(e.currentBet + Math.max(call, pot * 0.6));
+      if (r) return r;
+    }
+    /* 跟注纪律: 赔率 + SPR + 对手激进度 + 造牌风险, 不为面子跟注 */
+    let margin = street === 3 ? 0.07 : (street === 2 ? 0.05 : 0.02);
+    margin += late < 0.35 ? 0.02 : (late > 0.65 ? -0.01 : 0); // 位置实现率: OOP 跟注更严, IP 略松
+    if (street === 2 && !hasDraw && call > pot * 0.4) margin += 0.04; // 无听牌跟大注打转牌, 多半还要在河牌弃掉: 提前收紧
+    if (street === 2 && call > 0 && eqBet < 0.55) margin += 0.08;      // 河牌预报税
+    else if (street === 2 && call > 0 && eqBet < 0.65) margin += 0.04;
+    if (street === 1 && !hasDraw) margin += eqBet < 0.55 ? 0.06 : 0.02; // 两街承诺检验
+    if (street === 3 && raiseWar) margin += 0.10;                      // 河牌被加注: 对手范围极强, 非强牌不跟
+    if (street === 3 && field.wtsd < 0.2) margin += 0.04;              // 极少打到摊牌的场, 河牌下注更诚实: 抓诈唬再降频
+    if (call > stack * 0.2) margin += 0.06;
+    if (call > stack * 0.5) margin += 0.06;
+    if (investedFrac > 0.15) margin += 0.05;
+    if (hasDraw && street < 3) margin -= 0.03;
+    if (spr <= 3) margin -= 0.04;                          // 短 SPR: 承诺门槛放低
+    if (spr >= 8 && eqBet < 0.7) margin += 0.05;           // 深 SPR: 一对级别不打大池
+    if (raiseWar) margin += 0.03 + (field.aggR > 0.5 ? 0.03 : 0); // 加注战且对手激进: 更挑
+    if (catchP >= 0.3) margin += 0.08;                     // 造牌风险: 跟注要贵得多才值
+    if (eqBet >= potOdds + margin) return { type: 'call' };
+    if (call <= stack * 0.05 && call <= e.bigBlind && eqBet >= potOdds * 0.75 && catchP < 0.3) return { type: 'call' };
+    return { type: 'fold' };
+  }
+
+  /* ---------- 下注分发: 九人统一走共享大脑 aiBetPro ---------- */
   function aiBet(Eng, e, id, rnd) {
     rnd = rnd || Math.random;
     const p = e.player(id);
-    if (p.evidence && !p.accuseUsed && rnd() < 0.7) return { type: 'accuse' };
-    const call = e.callAmount(id), str = estimateStrength(e, p);
-    const maxTo = p.streetBet + p.chips;
-    if (call === 0) {
-      if (str > 0.72 && rnd() < 0.4 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(rnd, 3), maxTo) };
-      return { type: 'check' };
-    }
-    const potOdds = call / (e.potTotal() + call);
-    if (str < potOdds * 0.8 && call > p.chips * 0.25) return { type: 'fold' };
-    if (str > 0.85 && rnd() < 0.3 && maxTo > e.minRaiseTo()) return { type: 'raise', amount: Math.min(e.minRaiseTo() + e.bigBlind * ri(rnd, 2), maxTo) };
-    return { type: 'call' };
+    if (!p) return { type: 'fold' };
+    return aiBetPro(e, p, rnd);
   }
 
-  return { aiDefense: aiDefense, aiSkill: aiSkill, aiBet: aiBet, aiChoice: aiChoice, estimateStrength: estimateStrength, bestForge: bestForge, bestRecycle: bestRecycle, discardPoolOf: discardPoolOf };
+  return { aiDefense: aiDefense, aiSkill: aiSkill, aiBet: aiBet, aiChoice: aiChoice, estimateStrength: estimateStrength, bestForge: bestForge, bestRecycle: bestRecycle, discardPoolOf: discardPoolOf, equity: equity, equityAx: equityPro, equityPro: equityPro, planForge: planForge, __evalFast7: evalFast7 };
 });

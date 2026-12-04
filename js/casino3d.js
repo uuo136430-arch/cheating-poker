@@ -1,15 +1,15 @@
-/* 3D 赌场 (Three.js r128) — v1.5 视觉升级:
- * - 视角: 玩家本人全程第一人称 — 本地不渲染自己的化身与名牌;
- *   大厅里摇杆/WASD 按朝向移动、拖动屏幕(或鼠标)环视, 点牌桌自动走过去入座;
- *   入座后镜头即座位眼位, 看向荷官与桌面。对手与荷官仍是第三人称可见的 3D 形象。
- * - 场景: 深色高级赌场 — 程序化大理石地面(纹理+高光, 无真反射管线)、金色吊灯(发光水晶+光晕贴图)、
- *   墙面装饰板与壁灯、牌桌区地毯、远景吧台/老虎机轮廓、环境雾; 阴影用假阴影(径向渐变暗 disc),
- *   不开 shadowMap, 保 iPad 帧率。光源: 环境+主方向+吊灯点光×3+吧台点光×1 = 点光源 4 盏 (≤6)。
- * - 人物: 荷官/玩家从方块人升级为有比例人形 — LatheGeometry 礼服裙身、五官几何点缀、三种发型、
- *   角色服装区分(高进白西装/阿星休闲装/陈小刀皮衣), 待机呼吸浮动、行动者前倾。
- * - 对局: 全程 3D 牌桌 — 荷官发牌飞行动画(缓动+光晕拖尾)、对手化身、公共牌/底牌 3D 牌面
- *   (自己的正面放大立起朝向镜头、他人背面、摊牌亮牌)、带边纹的筹码堆、技能特效。
- *   认牌以 HUD 大牌为准, 3D 牌面是氛围表现。3D 层只消费 app 传入的「已按接收者过滤的视图」, 不自己推断隐藏信息。
+/* 3D 赌场 (Three.js r128) — v1.13 视觉重制 (在 v1.5 架构上):
+ * - 美术基调: 暖色电影感 — 深红+暗金+墨绿台呢, 戏剧暖光 (暖色主光+橙红轮廓光+暖雾);
+ *   场景叙事化: 楼梯与金栏杆、红绳隔离带后成排礼服围观者 (轻微呼吸/转头)、棕榈、后墙拱形扇窗 (暖光)。
+ * - 视角: 玩家本人全程第一人称 — 本地不渲染自己的化身与名牌 (唯一例外: 前景只露一只托牌的手);
+ *   入座镜头拉近到桌边, 对面上半身更大更近; 前景手托着扇形展开的本人底牌 (氛围层, 认牌仍以 HUD 为准),
+ *   弃牌/手结束自动收起, 举/放有平滑过渡。
+ * - 人物: 9 角色发型/剪影进一步拉开 (尖刺头/谢顶+胡须/板寸/长发/银发背头/贴头皮短发等), 肩线与衣领点缀加强;
+ *   v1.7 表情换脸机制不变。
+ * - 牌桌: 墨绿台呢加白色分区线, 桌边回纹 (希腊钥匙纹) 木纹带, 底池/注额筹码改为整齐高塔码放。
+ * - 技能特效: 发动时发动者手部/牌面有按技能类别着色的能量流光环 (fxAura); 特效仍只由 app 传入的
+ *   「已按接收者过滤的视图/日志」驱动 (v1.3 信息纪律不变), 3D 层不自己推断隐藏信息。
+ * - 性能: 程序化几何+Canvas 贴图, 无外部模型; 假阴影不开 shadowMap; pixelRatio 上限 1.75 带自适应降档。
  * 若 THREE 未加载或 WebGL 不可用, init 抛错由 app.js 降级到 2.5D 视图。
  */
 (function () {
@@ -29,6 +29,10 @@
   var fpEye = null, fpLook = null; // 对局第一人称眼位/视点 (供冒烟断言)
   var flyAnims = [];    // {mesh, from, to, t, dur, temp, ease, glow}
   var glowPool = [];    // 飞行拖尾光晕精灵池 (复用, 不每帧新建)
+  var crowdFigs = [];   // v1.13: 红绳后的围观者 (氛围, 待机微动)
+  var auras = [];       // v1.13: 技能能量流光 {group, ttl, max, rings, sprites, spin}
+  var fpHand = null;    // v1.13: 第一人称前景手 (挂在 camera 上, 只露手不露化身)
+  var fpHandState = { lift: 0, target: 0, fanCards: [] }; // lift 0=收起 1=举牌, fanCards 为扇面两张牌的 mesh
   var chandLights = []; // 每桌吊灯点光源
   var pixRatio = 1.75, frameAcc = 0, frameCnt = 0; // 自适应画质统计
   var SKIN = 0xf2c49b;
@@ -73,17 +77,17 @@
   }
 
   var _marbleTex = null;
-  function marbleTexture() { // 深色大理石: 深炭底 + 灰白/金色石纹 + 瓷砖分缝
+  function marbleTexture() { // v1.13 暖色大理石: 深酒褐底 + 奶油/金色石纹 + 瓷砖分缝
     if (_marbleTex) return _marbleTex;
     var c = mkCanvas(1024, 1024), g = c.getContext('2d');
-    g.fillStyle = '#17181d'; g.fillRect(0, 0, 1024, 1024);
+    g.fillStyle = '#221310'; g.fillRect(0, 0, 1024, 1024);
     var rg = g.createRadialGradient(512, 512, 60, 512, 512, 720);
-    rg.addColorStop(0, 'rgba(70,72,84,0.35)'); rg.addColorStop(1, 'rgba(0,0,0,0.25)');
+    rg.addColorStop(0, 'rgba(122,72,44,0.38)'); rg.addColorStop(1, 'rgba(0,0,0,0.28)');
     g.fillStyle = rg; g.fillRect(0, 0, 1024, 1024);
     var seed = 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
     for (var i = 0; i < 46; i++) { // 石纹: 随机游走折线
-      var x = rnd() * 1024, y = rnd() * 1024, gold = rnd() < 0.22;
-      g.strokeStyle = gold ? 'rgba(201,162,39,' + (0.05 + rnd() * 0.09) + ')' : 'rgba(205,208,220,' + (0.04 + rnd() * 0.09) + ')';
+      var x = rnd() * 1024, y = rnd() * 1024, gold = rnd() < 0.3;
+      g.strokeStyle = gold ? 'rgba(216,164,65,' + (0.06 + rnd() * 0.1) + ')' : 'rgba(238,214,183,' + (0.04 + rnd() * 0.09) + ')';
       g.lineWidth = 0.8 + rnd() * 2.2;
       g.beginPath(); g.moveTo(x, y);
       var steps = 5 + (rnd() * 6 | 0);
@@ -136,51 +140,70 @@
   }
 
   var _wallTex = null;
-  function wallTexture() { // 深色墙板: 竖向分板 + 金色收边线 + 下墙裙
+  function wallTexture() { // v1.13 深红墙板: 酒红竖向分板 + 暗金收边线 + 深色墙裙 (暖色电影感)
     if (_wallTex) return _wallTex;
     var c = mkCanvas(2048, 512), g = c.getContext('2d');
-    g.fillStyle = '#14161d'; g.fillRect(0, 0, 2048, 512);
+    var bg = g.createLinearGradient(0, 0, 0, 512);
+    bg.addColorStop(0, '#3a181f'); bg.addColorStop(0.6, '#2a1116'); bg.addColorStop(1, '#1c0b0f');
+    g.fillStyle = bg; g.fillRect(0, 0, 2048, 512);
     var lg = g.createLinearGradient(0, 0, 0, 512);
-    lg.addColorStop(0, 'rgba(255,215,130,0.06)'); lg.addColorStop(0.55, 'rgba(0,0,0,0)'); lg.addColorStop(1, 'rgba(0,0,0,0.35)');
+    lg.addColorStop(0, 'rgba(255,190,110,0.10)'); lg.addColorStop(0.55, 'rgba(0,0,0,0)'); lg.addColorStop(1, 'rgba(0,0,0,0.35)');
     g.fillStyle = lg; g.fillRect(0, 0, 2048, 512);
     for (var x = 0; x <= 2048; x += 256) { // 分板金线与内框
-      g.fillStyle = 'rgba(201,162,39,0.55)'; g.fillRect(x - 2, 26, 4, 356);
-      g.strokeStyle = 'rgba(201,162,39,0.28)'; g.lineWidth = 2;
+      g.fillStyle = 'rgba(216,164,65,0.55)'; g.fillRect(x - 2, 26, 4, 356);
+      g.strokeStyle = 'rgba(216,164,65,0.30)'; g.lineWidth = 2;
       g.strokeRect(x + 26, 58, 204, 292);
-      g.strokeStyle = 'rgba(255,255,255,0.05)';
+      g.strokeStyle = 'rgba(255,220,170,0.06)';
       g.strokeRect(x + 40, 72, 176, 264);
     }
-    g.fillStyle = '#0d0e12'; g.fillRect(0, 396, 2048, 116); // 墙裙
-    g.fillStyle = 'rgba(201,162,39,0.7)'; g.fillRect(0, 392, 2048, 4);
-    g.fillStyle = 'rgba(201,162,39,0.35)'; g.fillRect(0, 26, 2048, 3);
+    g.fillStyle = '#120709'; g.fillRect(0, 396, 2048, 116); // 墙裙
+    g.fillStyle = 'rgba(216,164,65,0.7)'; g.fillRect(0, 392, 2048, 4);
+    g.fillStyle = 'rgba(216,164,65,0.35)'; g.fillRect(0, 26, 2048, 3);
     _wallTex = new THREE.CanvasTexture(c);
     return _wallTex;
   }
 
   var _feltTex = null;
-  function feltTexture() { // 桌布绒布: 径向绿 + 细噪点 + 描金花纹圈 + 中央淡印 logo
+  function feltTexture() { // v1.13 墨绿台呢: 深绿径向 + 细噪点 + 白色分区线 (下注圈/公共牌区框/座位刻度) + 淡金菱纹圈
     if (_feltTex) return _feltTex;
     var c = mkCanvas(1024, 1024), g = c.getContext('2d');
     var rg = g.createRadialGradient(512, 512, 60, 512, 512, 512);
-    rg.addColorStop(0, '#2f8a55'); rg.addColorStop(0.62, '#256f45'); rg.addColorStop(1, '#17452b');
+    rg.addColorStop(0, '#2a7050'); rg.addColorStop(0.62, '#1d563c'); rg.addColorStop(1, '#0f3520');
     g.fillStyle = rg; g.fillRect(0, 0, 1024, 1024);
     var seed = 11; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
     for (var i = 0; i < 5200; i++) {
       g.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.05)';
       g.fillRect(rnd() * 1024, rnd() * 1024, 1.6, 1.6);
     }
-    g.strokeStyle = 'rgba(201,162,39,0.85)'; g.lineWidth = 7;
+    g.strokeStyle = 'rgba(216,164,65,0.8)'; g.lineWidth = 7;
     g.beginPath(); g.arc(512, 512, 478, 0, Math.PI * 2); g.stroke();
     g.lineWidth = 2.5;
     g.beginPath(); g.arc(512, 512, 452, 0, Math.PI * 2); g.stroke();
-    g.save(); g.translate(512, 512); // 菱形花纹圈
-    g.fillStyle = 'rgba(245,215,110,0.5)';
+    /* 白色分区线 (原创适配圆桌的印线布局): 下注圈 + 中央公共牌区框 + 座位区刻度 */
+    g.strokeStyle = 'rgba(245,242,230,0.62)'; g.lineWidth = 6;
+    g.beginPath(); g.arc(512, 512, 392, 0, Math.PI * 2); g.stroke();
+    g.lineWidth = 3; g.strokeStyle = 'rgba(245,242,230,0.4)';
+    g.beginPath(); g.arc(512, 512, 372, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = 'rgba(245,242,230,0.55)'; g.lineWidth = 5;
+    roundRectPath(g, 512 - 300, 512 - 108, 600, 216, 26); g.stroke();
+    g.lineWidth = 2.5; g.strokeStyle = 'rgba(245,242,230,0.30)';
+    roundRectPath(g, 512 - 282, 512 - 92, 564, 184, 20); g.stroke();
+    g.strokeStyle = 'rgba(245,242,230,0.4)'; g.lineWidth = 6; // 座位区径向刻度 (每 60° 一道)
+    for (var tk = 0; tk < 6; tk++) {
+      var ta = tk * Math.PI / 3 + Math.PI / 6;
+      g.beginPath();
+      g.moveTo(512 + Math.cos(ta) * 404, 512 + Math.sin(ta) * 404);
+      g.lineTo(512 + Math.cos(ta) * 442, 512 + Math.sin(ta) * 442);
+      g.stroke();
+    }
+    g.save(); g.translate(512, 512); // 菱形花纹圈 (移到下注圈外侧, 降低存在感)
+    g.fillStyle = 'rgba(245,215,110,0.34)';
     for (var d = 0; d < 36; d++) {
-      g.save(); g.rotate(d * Math.PI / 18); g.translate(0, -414);
-      g.rotate(Math.PI / 4); g.fillRect(-7, -7, 14, 14); g.restore();
+      g.save(); g.rotate(d * Math.PI / 18); g.translate(0, -424);
+      g.rotate(Math.PI / 4); g.fillRect(-6, -6, 12, 12); g.restore();
     }
     g.restore();
-    g.fillStyle = 'rgba(245,215,110,0.16)'; // 中央淡印 ♠ (多被公共牌遮住, 只作氛围)
+    g.fillStyle = 'rgba(245,215,110,0.13)'; // 中央淡印 ♠ (多被公共牌遮住, 只作氛围)
     g.font = '300px serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('♠', 512, 528);
     _feltTex = new THREE.CanvasTexture(c);
@@ -188,10 +211,27 @@
   }
 
   var _woodTex = null;
-  function woodTexture() { // 桌沿木纹: 深胡桃木 + 横向木纹线
+  function greekKeyBand(g, x0, y0, unit, n, color, lw) { // 回纹 (希腊钥匙纹) 一行: 单元螺旋方纹横向衔接
+    g.strokeStyle = color; g.lineWidth = lw; g.lineCap = 'square';
+    var u = unit, h = unit * 1.25;
+    g.beginPath(); g.moveTo(x0, y0 + h); g.lineTo(x0 + n * u, y0 + h); g.stroke(); // 底部衔接线
+    for (var i = 0; i < n; i++) {
+      var x = x0 + i * u;
+      g.beginPath();
+      g.moveTo(x, y0 + h);
+      g.lineTo(x, y0 + u * 0.18);
+      g.lineTo(x + u * 0.82, y0 + u * 0.18);
+      g.lineTo(x + u * 0.82, y0 + u * 0.78);
+      g.lineTo(x + u * 0.3, y0 + u * 0.78);
+      g.lineTo(x + u * 0.3, y0 + u * 0.44);
+      g.lineTo(x + u * 0.58, y0 + u * 0.44);
+      g.stroke();
+    }
+  }
+  function woodTexture() { // v1.13 桌沿: 深胡桃木 + 中段回纹金带 (希腊钥匙纹, 程序化绘制)
     if (_woodTex) return _woodTex;
     var c = mkCanvas(512, 128), g = c.getContext('2d');
-    g.fillStyle = '#4a3220'; g.fillRect(0, 0, 512, 128);
+    g.fillStyle = '#43301d'; g.fillRect(0, 0, 512, 128);
     var seed = 5; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
     for (var i = 0; i < 42; i++) {
       var y = rnd() * 128;
@@ -201,9 +241,16 @@
       g.bezierCurveTo(150, y + (rnd() - 0.5) * 9, 340, y + (rnd() - 0.5) * 9, 512, y);
       g.stroke();
     }
+    /* 回纹带: 深色衬底 + 金色回纹 + 上下金线 (带高 46px, 居中) */
+    g.fillStyle = 'rgba(16,8,4,0.55)'; g.fillRect(0, 41, 512, 48);
+    greekKeyBand(g, 0, 45, 32, 16, 'rgba(226,178,80,0.95)', 4.5);
+    g.fillStyle = 'rgba(226,178,80,0.8)'; g.fillRect(0, 38, 512, 3);
+    g.fillRect(0, 89, 512, 3);
     g.fillStyle = 'rgba(201,162,39,0.55)'; g.fillRect(0, 4, 512, 3);
     g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, 118, 512, 10);
-    _woodTex = new THREE.CanvasTexture(c);
+    var tex = new THREE.CanvasTexture(c);
+    if (tex.wrapS !== undefined && THREE.RepeatWrapping !== undefined) { tex.wrapS = THREE.RepeatWrapping; tex.repeat.set(3, 1); }
+    _woodTex = tex;
     return _woodTex;
   }
 
@@ -586,6 +633,13 @@
     var lips = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8),
       stdMat(opts.lipKey || 'lips', { color: opts.lipColor || 0xb03a4b, roughness: 0.5 }));
     lips.scale.set(1.5, 0.55, 0.6); lips.position.set(0, -0.062, 0.148); head.add(lips); head.userData.features.push(lips);
+    if (opts.mustache) { // v1.13 胡须: 唇上两撇 (三叔标志), 随表情面罩一起隐藏/恢复
+      var moMat = stdMat('mustache', { color: opts.mustacheColor || 0x2a2019, roughness: 0.9 });
+      [-1, 1].forEach(function (s) {
+        var mo = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.014, 0.012), moMat);
+        mo.position.set(0.027 * s, -0.038, 0.15); mo.rotation.z = -0.28 * s; head.add(mo); head.userData.features.push(mo);
+      });
+    }
   }
   function makeHead(r, opts) {
     var head = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14),
@@ -666,16 +720,16 @@
 
   var ROLE_OUTFIT = {
     gaojin: { cloth: 0xf0ead8, rough: 0.55, metal: 0.0, hair: 0x191919, hairStyle: 0, accent: 'bowtie' },
-    axing: { cloth: 0x6c3483, rough: 0.9, metal: 0.0, hair: 0x4a2c14, hairStyle: 1, accent: 'hood' },
-    xiaodao: { cloth: 0x1f4e4a, rough: 0.45, metal: 0.35, hair: 0x101010, hairStyle: 2, accent: 'zipper' },
+    axing: { cloth: 0x6c3483, rough: 0.9, metal: 0.0, hair: 0x4a2c14, hairStyle: 4, accent: 'hood' }, // v1.13: 尖刺乱发
+    xiaodao: { cloth: 0x1f4e4a, rough: 0.45, metal: 0.35, hair: 0x101010, hairStyle: 7, accent: 'zipper' }, // v1.13: 中长后披发
     // v1.8 新角色着装
-    shiyijian: { cloth: 0x3d2b56, rough: 0.5, metal: 0.1, hair: 0x1a1a1a, hairStyle: 0, accent: 'gloves' },   // 石一坚: 深紫魔术礼服 + 白手套
-    chenjincheng: { cloth: 0x232326, rough: 0.5, metal: 0.05, hair: 0x3a3a3a, hairStyle: 2, accent: 'redtie' }, // 陈金城: 炭黑三件套 + 暗红领带
+    shiyijian: { cloth: 0x3d2b56, rough: 0.5, metal: 0.1, hair: 0x1a1a1a, hairStyle: 2, accent: 'gloves' },   // 石一坚: 深紫魔术礼服 + 白手套 + 利落短发
+    chenjincheng: { cloth: 0x232326, rough: 0.5, metal: 0.05, hair: 0x9a958c, hairStyle: 8, accent: 'redtie' }, // 陈金城: 炭黑三件套 + 暗红领带 + 银灰背头 (v1.13)
     qimeng: { cloth: 0xb01e28, rough: 0.42, metal: 0.08, hair: 0x191410, hairStyle: 3, accent: '', female: true }, // 绮梦: 红色长裙女性建模 (与荷官礼服色/发型区分)
-    longwu: { cloth: 0x0e0e10, rough: 0.55, metal: 0.05, hair: 0x0c0c0c, hairStyle: 2, accent: 'sunglasses' },  // 龙五: 全黑西装 + 墨镜
+    longwu: { cloth: 0x0e0e10, rough: 0.55, metal: 0.05, hair: 0x0c0c0c, hairStyle: 9, accent: 'sunglasses' },  // 龙五: 全黑西装 + 墨镜 + 贴头皮短发 (v1.13)
     // v1.9 新角色着装
-    sanshu: { cloth: 0xd96f32, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 1, accent: '', round: true, legColor: 0x3f6fb5 }, // 三叔: 橙色花衬衫 + 蓝大裤衩 + 圆润体型 (喜剧感)
-    dajun: { cloth: 0x2f353d, rough: 0.6, metal: 0.05, hair: 0x101010, hairStyle: 2, accent: 'maocollar', thickBrows: true, powerPose: true } // 大军: 深色中山装立领 + 发功手势 (一臂抬起) + 浓眉
+    sanshu: { cloth: 0xd96f32, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 5, accent: '', round: true, legColor: 0x3f6fb5, mustache: true }, // 三叔: 橙色花衬衫 + 蓝大裤衩 + 圆润体型 + 谢顶与胡须 (v1.13, 喜剧感)
+    dajun: { cloth: 0x2f353d, rough: 0.6, metal: 0.05, hair: 0x101010, hairStyle: 6, accent: 'maocollar', thickBrows: true, powerPose: true } // 大军: 深色中山装立领 + 发功手势 (一臂抬起) + 浓眉 + 板寸平顶 (v1.13)
   };
   function makeFigure(role) { // 坐姿人形 (对局座位); 本地玩家化身也用它但永不可见
     var o = ROLE_OUTFIT[role] || { cloth: 0x666666, rough: 0.8, metal: 0, hair: 0x222222, hairStyle: 2, accent: '' };
@@ -743,10 +797,21 @@
       armPivots[1].rotation.x = -1.95; armPivots[1].rotation.z = 0.05;
       armPivots[0].rotation.x = -0.6;
     }
+    // v1.13: 肩线点缀 — 两侧肩头球让西装剪影更挺括 (挂在 torso 上随前倾一起动)
+    [-1, 1].forEach(function (s) {
+      var sh = new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), clothMat);
+      sh.position.set(0.165 * s, 0.465, 0); sh.scale.set(1, 0.78, 1); torso.add(sh);
+    });
+    if (!o.female && !o.round && o.accent !== 'bowtie' && o.accent !== 'redtie') {
+      // 衣领口袋巾点缀: 角色主题色小方巾, 拉开配色辨识度
+      var pocket = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.075, 0.014),
+        stdMat('pocket' + role, { color: ROLE_COLORS[role] || 0xc9a227, roughness: 0.5, metalness: 0.2 }));
+      pocket.position.set(0.085, 0.345, 0.168); pocket.rotation.x = 0.1; pocket.rotation.z = 0.12; torso.add(pocket);
+    }
     var neck = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.1, 10), skinMat);
     neck.position.y = 1.06; grp.add(neck);
-    var head = makeHead(0.148, o.female ? { blush: true, lipColor: 0xc22e42 } : { lipColor: 0x9a5a4a, thickBrows: !!o.thickBrows });
-    head.position.y = 1.22; grp.add(head);
+    var head = makeHead(0.156, o.female ? { blush: true, lipColor: 0xc22e42 } : { lipColor: 0x9a5a4a, thickBrows: !!o.thickBrows, mustache: !!o.mustache });
+    head.position.y = 1.225; head.scale.set(1, 1.05, 0.97); grp.add(head);
     if (o.accent === 'sunglasses') { // 龙五: 墨镜 (挂在头部正面, 表情面罩启用时随五官一起隐藏)
       var shades = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.055, 0.03),
         stdMat('shades', { color: 0x0a0a0c, roughness: 0.25, metalness: 0.4 }));
@@ -760,9 +825,9 @@
     // v1.7 表情面罩: 球面贴片盖在头部正面 (phi 以 +Z 为中心, theta 以赤道为中心), 默认隐藏;
     // 触发表情时换上对应自绘脸贴图并隐藏几何五官, 2.5 秒后恢复 (见 setFigEmote)
     var faceCap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.157, 18, 12, Math.PI / 2 - 0.95, 1.9, Math.PI / 2 - 0.92, 1.84),
+      new THREE.SphereGeometry(0.166, 18, 12, Math.PI / 2 - 0.95, 1.9, Math.PI / 2 - 0.92, 1.84),
       new THREE.MeshBasicMaterial({ map: faceTexture('shuangxiao'), transparent: true, depthWrite: false }));
-    faceCap.position.y = 1.22; faceCap.visible = false;
+    faceCap.position.y = 1.225; faceCap.visible = false;
     grp.add(faceCap);
     grp.userData.faceCap = faceCap;
     grp.userData.headFeatures = head.userData.features || [];
@@ -772,21 +837,54 @@
     grp.add(bubble);
     grp.userData.bubble = bubble;
     var hairMat = new THREE.MeshStandardMaterial({ color: o.hair, roughness: 0.9 });
-    var cap = new THREE.Mesh(new THREE.SphereGeometry(0.158, 14, 10), hairMat);
-    cap.position.set(0, 1.265, -0.015); cap.scale.set(1, 0.8, 1); grp.add(cap);
-    if (o.hairStyle === 1) { // 阿星: 蓬松顶
-      var top = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), hairMat);
-      top.position.set(0.02, 1.36, 0.01); top.scale.set(1.15, 0.6, 1.05); grp.add(top);
-    } else if (o.hairStyle === 0) { // 高进: 背头侧块
-      var side = new THREE.Mesh(new THREE.SphereGeometry(0.155, 12, 10), hairMat);
-      side.position.set(0, 1.245, -0.045); side.scale.set(1.02, 0.78, 1); grp.add(side);
-    } else if (o.hairStyle === 3) { // 绮梦: 长发披肩 (后披 + 两侧垂发, 与荷官发型同管线但配红裙区分)
-      var backHair = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), hairMat);
-      backHair.position.set(0, 1.02, -0.09); backHair.scale.set(0.95, 1.7, 0.5); grp.add(backHair);
+    /* v1.13 发型库 (几何块拉开辨识度): 0 背头 / 2 利落短发 / 3 长发披肩 / 4 尖刺乱发 /
+       5 谢顶 (两侧+脑后, 头顶裸) / 6 板寸平顶 / 7 中长后披 / 8 银灰侧分背头 / 9 贴头皮短发 */
+    if (o.hairStyle === 5) { // 三叔谢顶: 头顶不放发盖, 只留两侧与脑后发茬
       [-1, 1].forEach(function (s) {
-        var strand = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), hairMat);
-        strand.position.set(0.145 * s, 1.06, 0.02); strand.scale.set(0.7, 2.1, 0.7); grp.add(strand);
+        var patch = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hairMat);
+        patch.position.set(0.128 * s, 1.245, -0.02); patch.scale.set(0.38, 0.72, 0.92); grp.add(patch);
       });
+      var backPatch = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hairMat);
+      backPatch.position.set(0, 1.235, -0.085); backPatch.scale.set(0.92, 0.7, 0.45); grp.add(backPatch);
+    } else if (o.hairStyle === 4) { // 阿星尖刺乱发: 薄底盖 + 五根斜立发锥
+      var baseCap = new THREE.Mesh(new THREE.SphereGeometry(0.162, 12, 10), hairMat);
+      baseCap.position.set(0, 1.275, -0.012); baseCap.scale.set(1, 0.62, 1); grp.add(baseCap);
+      [[-0.07, 0.02, 0.35], [-0.025, 0.055, -0.2], [0.035, 0.05, 0.25], [0.075, 0.0, -0.4], [0, -0.045, 0.1]].forEach(function (sp) {
+        var spike = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.115, 6), hairMat);
+        spike.position.set(sp[0], 1.415, sp[1]); spike.rotation.z = sp[2]; spike.rotation.x = -0.15; grp.add(spike);
+      });
+    } else if (o.hairStyle === 6) { // 大军板寸: 平顶发块 + 贴侧薄盖
+      var flatCap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), hairMat);
+      flatCap.position.set(0, 1.26, -0.012); flatCap.scale.set(1, 0.5, 1); grp.add(flatCap);
+      var flatTop = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.045, 0.235), hairMat);
+      flatTop.position.set(0, 1.375, -0.01); grp.add(flatTop);
+    } else if (o.hairStyle === 9) { // 龙五贴头皮短发: 极薄发盖
+      var buzz = new THREE.Mesh(new THREE.SphereGeometry(0.161, 12, 10), hairMat);
+      buzz.position.set(0, 1.285, -0.012); buzz.scale.set(1, 0.48, 1); grp.add(buzz);
+    } else {
+      var cap = new THREE.Mesh(new THREE.SphereGeometry(0.166, 14, 10), hairMat);
+      cap.position.set(0, 1.272, -0.015); cap.scale.set(1, 0.8, 1); grp.add(cap);
+      if (o.hairStyle === 1) { // 蓬松顶 (旧样式保留)
+        var top = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), hairMat);
+        top.position.set(0.02, 1.375, 0.01); top.scale.set(1.15, 0.6, 1.05); grp.add(top);
+      } else if (o.hairStyle === 0) { // 高进: 背头侧块
+        var side = new THREE.Mesh(new THREE.SphereGeometry(0.163, 12, 10), hairMat);
+        side.position.set(0, 1.252, -0.045); side.scale.set(1.02, 0.78, 1); grp.add(side);
+      } else if (o.hairStyle === 8) { // 陈金城: 银灰侧分 — 发盖偏分 + 前额斜扫发片
+        cap.position.x = -0.014;
+        var sweep = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8), hairMat);
+        sweep.position.set(0.045, 1.335, 0.055); sweep.scale.set(0.9, 0.34, 0.75); sweep.rotation.z = -0.18; grp.add(sweep);
+      } else if (o.hairStyle === 7) { // 陈小刀: 中长后披 — 发盖 + 脑后垂至肩的发片
+        var backLong = new THREE.Mesh(new THREE.SphereGeometry(0.155, 12, 10), hairMat);
+        backLong.position.set(0, 1.09, -0.095); backLong.scale.set(0.98, 1.45, 0.5); grp.add(backLong);
+      } else if (o.hairStyle === 3) { // 绮梦: 长发披肩 (后披 + 两侧垂发, 与荷官发型同管线但配红裙区分)
+        var backHair = new THREE.Mesh(new THREE.SphereGeometry(0.158, 12, 10), hairMat);
+        backHair.position.set(0, 1.03, -0.09); backHair.scale.set(0.95, 1.7, 0.5); grp.add(backHair);
+        [-1, 1].forEach(function (s) {
+          var strand = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), hairMat);
+          strand.position.set(0.15 * s, 1.07, 0.02); strand.scale.set(0.7, 2.1, 0.7); grp.add(strand);
+        });
+      }
     }
     // 坐姿腿部示意: 大腿前伸 (多被桌体遮挡, 只露膝部轮廓)
     var legMat = stdMat('leg' + role, { color: o.legColor || (role === 'gaojin' ? 0x2b2b30 : 0x23272e), roughness: 0.8 }); // 三叔: 蓝大裤衩色
@@ -917,6 +1015,176 @@
     }
   }
 
+  /* ---------------- v1.13 场景叙事层: 楼梯 / 红绳围观者 / 棕榈 / 拱形扇窗 ----------------
+   * 全部原创布局与造型, 只做氛围: 围观者用最简几何 (每人 ≤5 件), 静态结构 + 待机微动, 不参与对局。 */
+  var _archTex = null;
+  function archWindowTexture() { // 拱形扇窗: 暖琥珀玻璃 + 放射状窗棂 + 深金拱框 (透明底, 贴平面)
+    if (_archTex) return _archTex;
+    var c = mkCanvas(256, 384), g = c.getContext('2d'); // 新画布默认透明底, 无需 clearRect
+    function archPath(inset) {
+      g.beginPath();
+      g.moveTo(28 + inset, 372);
+      g.lineTo(28 + inset, 128);
+      g.arc(128, 128, 100 - inset, Math.PI, 0);
+      g.lineTo(228 - inset, 372);
+      g.closePath();
+    }
+    var rg = g.createRadialGradient(128, 330, 30, 128, 200, 300);
+    rg.addColorStop(0, '#ffd98c'); rg.addColorStop(0.55, '#c97e35'); rg.addColorStop(1, '#6e3416');
+    archPath(0); g.fillStyle = rg; g.fill();
+    g.save(); archPath(0); g.clip(); // 扇形窗棂: 自拱顶圆心放射
+    g.strokeStyle = 'rgba(46,20,8,0.85)'; g.lineWidth = 7;
+    for (var i = 0; i <= 6; i++) {
+      var a = Math.PI + i * Math.PI / 6;
+      g.beginPath(); g.moveTo(128, 128);
+      g.lineTo(128 + Math.cos(a) * 108, 128 + Math.sin(a) * 108); g.stroke();
+    }
+    g.beginPath(); g.arc(128, 128, 52, Math.PI, 0); g.stroke();
+    g.lineWidth = 6; // 横档
+    [190, 258, 326].forEach(function (y) { g.beginPath(); g.moveTo(24, y); g.lineTo(232, y); g.stroke(); });
+    g.restore();
+    archPath(0); g.strokeStyle = '#8a6420'; g.lineWidth = 13; g.stroke();
+    archPath(9); g.strokeStyle = 'rgba(30,14,4,0.9)'; g.lineWidth = 4; g.stroke();
+    _archTex = new THREE.CanvasTexture(c);
+    return _archTex;
+  }
+  function makeGuest(i) { // 围观者: 男=西装筒身, 女=礼服 Lathe; 头+发盖, 共 ≤5 件
+    var grp = new THREE.Group();
+    var female = i % 3 === 1;
+    var suitCols = [0x26232c, 0x33302e, 0x1f2a38, 0x3a2430, 0x2c3436];
+    var dressCols = [0x711c2a, 0x27435f, 0x54304e, 0x6e5636];
+    var skinMat = stdMat('skin', { color: SKIN, roughness: 0.62 });
+    if (female) {
+      var pts = [];
+      [[0.21, 0.02], [0.19, 0.3], [0.115, 0.62], [0.10, 0.78], [0.115, 0.95], [0.075, 1.04]].forEach(function (p) {
+        pts.push(new THREE.Vector2(p[0], p[1]));
+      });
+      var dress = new THREE.Mesh(new THREE.LatheGeometry(pts, 10),
+        new THREE.MeshStandardMaterial({ color: dressCols[i % dressCols.length], roughness: 0.6 }));
+      dress.position.y = 0.42; grp.add(dress);
+      var legsG = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.44, 8),
+        stdMat('guestLeg', { color: 0x1c1a1e, roughness: 0.8 }));
+      legsG.position.y = 0.22; grp.add(legsG);
+    } else {
+      var legs = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, 0.82, 8),
+        stdMat('guestLeg', { color: 0x1c1a1e, roughness: 0.8 }));
+      legs.position.y = 0.41; grp.add(legs);
+      var torsoG = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.62, 10),
+        new THREE.MeshStandardMaterial({ color: suitCols[i % suitCols.length], roughness: 0.75 }));
+      torsoG.position.y = 1.12; grp.add(torsoG);
+      var shirtBit = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.3, 0.02),
+        stdMat('guestShirt', { color: 0xe8e2d2, roughness: 0.7 }));
+      shirtBit.position.set(0, 1.16, 0.135); grp.add(shirtBit);
+    }
+    var head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), skinMat);
+    head.position.y = 1.58; grp.add(head);
+    var hair = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8),
+      stdMat('guestHair' + (i % 4), { color: [0x191410, 0x3a2a18, 0x55504a, 0x0e0c0a][i % 4], roughness: 0.95 }));
+    hair.position.set(0, 1.615, -0.012); hair.scale.set(1, 0.78, 1); grp.add(hair);
+    if (female) hair.scale.set(1, 1.5, 1), hair.position.y = 1.52;
+    grp.userData.phase = i * 1.73;
+    grp.userData.baseY = 0;
+    return grp;
+  }
+  function buildBackdrop() {
+    var goldMat = stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 });
+    /* --- 楼梯 (左后方): 深木台阶 + 金栏杆, 通向二层回廊的想象空间 --- */
+    var stair = new THREE.Group();
+    stair.position.set(-16.5, 0, -8.5); stair.rotation.y = 0.95;
+    var stepMat = new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.6 });
+    var nSteps = 9;
+    for (var si = 0; si < nSteps; si++) {
+      var step = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.24, 0.62), stepMat);
+      step.position.set(0, 0.12 + si * 0.26, -si * 0.6); stair.add(step);
+    }
+    var landing = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.24, 1.6), stepMat);
+    landing.position.set(0, 0.12 + nSteps * 0.26, -nSteps * 0.6 - 0.5); stair.add(landing);
+    var railLen = Math.sqrt(Math.pow(nSteps * 0.6, 2) + Math.pow(nSteps * 0.26, 2));
+    var rail = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, railLen, 8), goldMat);
+    rail.position.set(1.18, 1.02 + (nSteps * 0.26) / 2, -(nSteps * 0.6) / 2);
+    rail.rotation.x = Math.atan2(-(nSteps * 0.6), nSteps * 0.26); // 圆柱 Y 轴对齐到坡向 (上升且向 -Z)
+    stair.add(rail);
+    for (var bi = 0; bi < 6; bi++) {
+      var bal = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.8, 6), goldMat);
+      var bs = bi * 1.5;
+      bal.position.set(1.18, 0.55 + bs * 0.26, -bs * 0.6); stair.add(bal);
+    }
+    var newel = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), goldMat);
+    newel.position.set(1.18, 1.0, 0.15); stair.add(newel);
+    scene.add(stair);
+    /* --- 红绳隔离带 + 围观者 (后场横排, 面向牌桌) --- */
+    var ropeGrp = new THREE.Group(); scene.add(ropeGrp);
+    var ropeMat = stdMat('rope', { color: 0x8c1f2f, roughness: 0.85 });
+    var postXs = [];
+    for (var px = -11.5; px <= 11.51; px += 2.875) postXs.push(px);
+    postXs.forEach(function (x) {
+      var post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.92, 8), goldMat);
+      post.position.set(x, 0.46, -12.4); ropeGrp.add(post);
+      var knob = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), goldMat);
+      knob.position.set(x, 0.96, -12.4); ropeGrp.add(knob);
+      var foot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.04, 12), goldMat);
+      foot.position.set(x, 0.02, -12.4); ropeGrp.add(foot);
+    });
+    for (var sp = 0; sp < postXs.length - 1; sp++) { // 每跨两段圆柱模拟绳索下垂弧线
+      var x0 = postXs[sp], x1 = postXs[sp + 1], xm = (x0 + x1) / 2;
+      [[x0, 0.9, xm, 0.7], [xm, 0.7, x1, 0.9]].forEach(function (seg) {
+        var dx = seg[2] - seg[0], dy = seg[3] - seg[1];
+        var len = Math.sqrt(dx * dx + dy * dy);
+        var rope = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, len, 7), ropeMat);
+        rope.position.set((seg[0] + seg[2]) / 2, (seg[1] + seg[3]) / 2, -12.4);
+        rope.rotation.z = Math.atan2(-dx, dy); // 圆柱 Y 轴对齐到段方向 (dx,dy)
+        ropeGrp.add(rope);
+      });
+    }
+    for (var gi = 0; gi < 12; gi++) {
+      var guest = makeGuest(gi);
+      var gx = -11 + gi * 2.0 + ((gi * 37) % 10) / 14;
+      guest.position.set(gx, 0, -13.35 - ((gi * 53) % 10) / 22);
+      guest.lookAt(gx * 0.6, 0, 0);
+      guest.userData.baseRotY = guest.rotation.y; // 待机转头在朝向基准上小幅摆动
+      scene.add(guest);
+      crowdFigs.push(guest);
+    }
+    /* --- 棕榈 (四角点缀): 陶土盆 + 弯干 + 羽状叶冠 --- */
+    [[-14.5, 5.5], [14.5, 5.5], [-13.8, -14.8], [15.5, -13.5]].forEach(function (pp, pi) {
+      var palm = new THREE.Group(); palm.position.set(pp[0], 0, pp[1]);
+      var pot = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.55, 10),
+        stdMat('palmPot', { color: 0x6e4526, roughness: 0.8 }));
+      pot.position.y = 0.28; palm.add(pot);
+      var trunkMat = stdMat('palmTrunk', { color: 0x5a4630, roughness: 0.95 });
+      for (var ts = 0; ts < 3; ts++) {
+        var segT = new THREE.Mesh(new THREE.CylinderGeometry(0.075 - ts * 0.012, 0.09 - ts * 0.012, 0.62, 7), trunkMat);
+        segT.position.set(ts * 0.07 * (pi % 2 ? 1 : -1), 0.8 + ts * 0.55, 0); segT.rotation.z = (pi % 2 ? -1 : 1) * 0.1; palm.add(segT);
+      }
+      var leafMat = stdMat('palmLeaf', { color: 0x2c5d33, roughness: 0.9, side: THREE.DoubleSide });
+      for (var lf = 0; lf < 7; lf++) {
+        var pivot = new THREE.Group();
+        pivot.position.set(0.14 * (pi % 2 ? 1 : -1), 2.42, 0);
+        pivot.rotation.y = lf / 7 * Math.PI * 2 + pi;
+        var frond = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.35, 5), leafMat);
+        frond.scale.set(1, 1, 0.16);
+        frond.position.y = 0.6; pivot.add(frond);
+        pivot.rotation.x = 1.12 + (lf % 3) * 0.1; // 向外下垂
+        palm.add(pivot);
+      }
+      var pShadow = shadowDisc(0.55, 0.4); pShadow.position.y = 0.012; palm.add(pShadow);
+      scene.add(palm);
+    });
+    /* --- 拱形扇窗 (后墙三扇, 暖光背板) --- */
+    [72, 90, 108].forEach(function (deg) {
+      var a = deg * Math.PI / 180;
+      var wx = Math.sin(a) * 26.2, wz = -Math.cos(a) * 26.2;
+      var win = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 3.9),
+        new THREE.MeshBasicMaterial({ map: archWindowTexture(), transparent: true }));
+      win.position.set(wx, 4.7, wz);
+      win.lookAt(0, 4.4, 0);
+      scene.add(win);
+      var wGlow = glowSprite(0xffb45c, 5.2, 0.22);
+      wGlow.position.set(wx * 0.97, 4.6, wz * 0.97);
+      scene.add(wGlow);
+    });
+  }
+
   /* ---------------- 牌桌搭建 ---------------- */
   function seatAngle(n, i) { return (i / n) * Math.PI * 2 + Math.PI / 2; }
 
@@ -1020,13 +1288,13 @@
     });
   }
 
-  /* 第一人称眼位: 坐在座位上, 眼睛略向桌心内收, 看向桌心桌面 */
+  /* 第一人称眼位: v1.13 拉近到「坐在桌边」— 眼位只在桌沿外 0.18, 对面上半身更大更近 */
   function applySeatCamera(tb, slot) {
     var n = tb.cfg.seats;
     var seat = tb.seats[slot % n];
     var dir = new THREE.Vector3(seat.x - tb.center.x, 0, seat.z - tb.center.z).normalize();
-    fpEye = new THREE.Vector3(tb.center.x + dir.x * (tb.R + 0.5), 1.45, tb.center.z + dir.z * (tb.R + 0.5));
-    fpLook = new THREE.Vector3(tb.center.x, 0.98, tb.center.z);
+    fpEye = new THREE.Vector3(tb.center.x + dir.x * (tb.R + 0.18), 1.40, tb.center.z + dir.z * (tb.R + 0.18));
+    fpLook = new THREE.Vector3(tb.center.x - dir.x * 0.1, 1.02, tb.center.z - dir.z * 0.1);
     camera.position.copy(fpEye);
     camera.lookAt(fpLook);
     if (avatar) avatar.position.copy(seat); // 化身本体不可见, 仅保留逻辑位置
@@ -1055,6 +1323,7 @@
         var fig = makeFigure(p.role);
         var sp = tb.seats[slot % n];
         fig.position.copy(sp);
+        fig.scale.setScalar(1.07); // v1.13: 人物整体放大, 对面坐着更有压迫感
         fig.lookAt(tb.center.x, 0, tb.center.z);
         fig.userData.basePos = sp.clone();
         fig.userData.phase = slot * 1.37;
@@ -1096,6 +1365,17 @@
       applySeatCamera(tb, mySlot);
     }
 
+    /* --- v1.13 前景手状态: 有底牌、未弃牌、本手未结束才举牌; 扇面牌面与过滤视图严格一致 (含蒙眼遮蔽) --- */
+    var handUp = !!(view.me && view.me.hole && view.me.hole.length >= 2 && mySlot >= 0 &&
+      view.players[mySlot] && !view.players[mySlot].folded && view.phase !== 'complete' && view.phase !== 'idle');
+    fpHandState.target = handUp ? 1 : 0;
+    if (handUp && fpHandState.fanCards.length === 2) {
+      for (var fci = 0; fci < 2; fci++) {
+        var hc = view.me.hole[fci];
+        setCardFace(fpHandState.fanCards[fci], (hc && !hc.masked) ? hc : null);
+      }
+    }
+
     /* --- 牌面 --- */
     var newHand = view.handIndex !== rt.handIndex;
     if (newHand) { rt.handIndex = view.handIndex; rt.boardCount = 0; }
@@ -1115,6 +1395,7 @@
         var show = p.holeCount > idx && (!p.folded || revealed || mine);
         mesh.visible = !!show;
         if (!show) continue;
+        if (mine && handUp) { mesh.visible = false; continue; } // v1.13: 举牌时桌面上的本人底牌让位给前景扇面 (避免同屏重复)
         setCardFace(mesh, revealed ? p.hole[idx] : (mine ? myCard : null));
         mesh.rotation.y = holeRotY(n, slot);
         var target = holePos(tb, slot, idx);
@@ -1151,20 +1432,23 @@
     }
     if (view.board.length > rt.boardCount) rt.boardCount = view.board.length;
 
-    /* --- 底池筹码堆 (带边纹筹码, 堆叠高度随金额) --- */
+    /* --- 底池筹码 (v1.13: 整齐高塔码放 — 单色成塔, 塔阵绕底池位环列, 高度随金额) --- */
     if (view.pot !== rt.potShown) {
       rt.potShown = view.pot;
       if (rt.chipGroup) { scene.remove(rt.chipGroup); rt.chipGroup = null; }
       if (view.pot > 0) {
         rt.chipGroup = new THREE.Group();
-        var total = Math.min(24, Math.max(1, Math.round(view.pot / 50)));
-        var stacks = Math.min(5, Math.ceil(total / 5));
-        for (var s = 0; s < stacks; s++) {
-          var h = Math.ceil(total / stacks) + (s < total % stacks ? 0 : -1);
-          for (var j = 0; j < h && j < 8; j++) {
-            var chip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.026, 18), chipMats(CHIP_COLORS[(s + j) % CHIP_COLORS.length]));
-            var pp = potPos(tb);
-            chip.position.set(pp.x + (s - (stacks - 1) / 2) * 0.24 + ((j % 2) * 0.008), pp.y + 0.02 + j * 0.027, pp.z + (s % 2) * 0.1);
+        var total = Math.min(60, Math.max(2, Math.round(view.pot / 22)));
+        var towers = Math.min(6, Math.ceil(total / 13));
+        var pp0 = potPos(tb);
+        for (var s = 0; s < towers; s++) {
+          var h = Math.floor(total / towers) + (s < total % towers ? 1 : 0);
+          var ta = towers === 1 ? 0 : (s / towers) * Math.PI * 2 + 0.5;
+          var tx = towers === 1 ? pp0.x : pp0.x + Math.cos(ta) * 0.19;
+          var tz = towers === 1 ? pp0.z : pp0.z + Math.sin(ta) * 0.15;
+          for (var j = 0; j < h && j < 15; j++) {
+            var chip = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.026, 18), chipMats(CHIP_COLORS[s % CHIP_COLORS.length]));
+            chip.position.set(tx, pp0.y + 0.02 + j * 0.027, tz);
             rt.chipGroup.add(chip);
           }
         }
@@ -1172,6 +1456,79 @@
       }
     }
     if (rt.chipGroup) rt.chipGroup.visible = true;
+
+    /* --- v1.13 每人本轮注额筹码塔 (座位前桌沿内侧, 随 streetBet 变化重建) --- */
+    if (!rt.betGroups) { rt.betGroups = {}; rt.betShown = {}; }
+    view.players.forEach(function (p, slot) {
+      var bet = (!p.folded && p.streetBet) ? p.streetBet : 0;
+      if (rt.betShown[slot] === bet) return;
+      rt.betShown[slot] = bet;
+      if (rt.betGroups[slot]) { scene.remove(rt.betGroups[slot]); rt.betGroups[slot] = null; }
+      if (bet <= 0) return;
+      var g = new THREE.Group();
+      var cnt = Math.min(18, Math.max(1, Math.round(bet / 25)));
+      var tw = cnt > 9 ? 2 : 1;
+      for (var bt = 0; bt < tw; bt++) {
+        var bh = Math.floor(cnt / tw) + (bt < cnt % tw ? 1 : 0);
+        for (var bj = 0; bj < bh; bj++) {
+          var bchip = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.026, 16), chipMats(CHIP_COLORS[(slot + bt) % CHIP_COLORS.length]));
+          bchip.position.set((bt - (tw - 1) / 2) * 0.2, 0.02 + bj * 0.027, 0);
+          g.add(bchip);
+        }
+      }
+      var bang = seatAngle(n, slot);
+      g.position.set(tb.center.x + Math.cos(bang) * (tb.R - 0.34), 1.05, tb.center.z + Math.sin(bang) * (tb.R - 0.34));
+      rt.betGroups[slot] = g;
+      scene.add(g);
+    });
+  }
+
+  /* ---------------- v1.13 技能能量流光 (fxAura) ----------------
+   * 发动者在手部/牌面升起一圈按技能类别着色的流光环 +  orbiting 光点, 约 1.15 秒消退。
+   * 调用点只有两处, 且都来自「接收者过滤后」的信息: ① app 的 driveFxFromLogs 钩子 (只读本人过滤日志);
+   * ② fxSwap/fxRedraw 内部 (它们本身也只由过滤日志触发)。被骗者看到假技能的流光、第三方什么都看不到,
+   * 与 v1.3 信息纪律严格一致 — 3D 层绝不从未过滤状态推断谁放了什么技能。 */
+  var SKILL_FX = {};
+  [['deck', '控牌洗牌', '飞牌换底', '魔术换景', '废牌回收'],
+   ['info', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方'],
+   ['disrupt', '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼'],
+   ['self', '搓牌变牌'],
+   ['manip', '瞬间换牌', '借刀换牌'],
+   ['defense', '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩'],
+   ['passive', '狗屎运']].forEach(function (row) { for (var i = 1; i < row.length; i++) SKILL_FX[row[i]] = row[0]; });
+  var AURA_COLORS = { deck: 0x2fe8b0, info: 0x59b7ff, disrupt: 0xb78cff, self: 0xffcf4d, manip: 0xff5f7a, defense: 0x9fd8ff, passive: 0xffa14d };
+  var _auraRingGeoA = null, _auraRingGeoB = null;
+  function fxAura(tableId, slot, skillName) {
+    var tb = tables[tableId]; if (!tb || slot < 0) return;
+    var cat = SKILL_FX[skillName] || 'self';
+    var color = AURA_COLORS[cat] || 0xffcf4d;
+    var anchor;
+    if (tb.rt.mySlot === slot) { // 本人: 在自己桌沿底牌上方 (与前景扇面呼应)
+      var hp = holePos(tb, slot, 0);
+      anchor = new THREE.Vector3(hp.x, 1.34, hp.z);
+    } else {
+      var fig = null;
+      (tb.rt.figs || []).forEach(function (f) { if (f.userData.slot === slot) fig = f; });
+      if (fig && fig.userData.leanDir) anchor = new THREE.Vector3(fig.position.x + fig.userData.leanDir.x * 0.36, 1.14, fig.position.z + fig.userData.leanDir.z * 0.36);
+      else { var hp2 = holePos(tb, slot, 0); anchor = new THREE.Vector3(hp2.x, 1.3, hp2.z); }
+    }
+    if (!_auraRingGeoA) { _auraRingGeoA = new THREE.TorusGeometry(0.30, 0.017, 8, 40); _auraRingGeoB = new THREE.TorusGeometry(0.45, 0.014, 8, 44); }
+    var grp = new THREE.Group(); grp.position.copy(anchor);
+    if (tb.rt.mySlot === slot) grp.scale.setScalar(0.55); // 本人锚点离镜头近, 整体缩小避免光环糊满画面
+    var rings = [];
+    [[_auraRingGeoA, Math.PI / 2, 0], [_auraRingGeoB, Math.PI / 2.6, 1.2], [_auraRingGeoA, 0.45, 2.4]].forEach(function (rc) {
+      var m = new THREE.Mesh(rc[0], new THREE.MeshBasicMaterial({
+        color: color, transparent: true, opacity: 0.65,
+        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+      }));
+      m.rotation.x = rc[1]; m.rotation.y = rc[2];
+      grp.add(m); rings.push(m);
+    });
+    var core = glowSprite(color, 0.75, 0.3); grp.add(core);
+    var sprites = [];
+    for (var si = 0; si < 6; si++) { var sp = glowSprite(color, 0.17, 0.55); grp.add(sp); sprites.push(sp); }
+    scene.add(grp);
+    auras.push({ group: grp, ttl: 1.15, max: 1.15, rings: rings, sprites: sprites, core: core, spin: (slot % 2 ? -1 : 1), phase: Math.random() * 6 });
   }
 
   /* ---------------- 技能特效 (由 app 按「我的过滤日志」驱动) ---------------- */
@@ -1180,6 +1537,7 @@
     var a = holePos(tb, slotA, 0), b = holePos(tb, slotB, 0);
     var m1 = makeCardMesh(null); scene.add(m1); flyTo(m1, a, b, 0, 0.6, true);
     var m2 = makeCardMesh(null); scene.add(m2); flyTo(m2, b, a, 0, 0.6, true);
+    fxAura(tableId, slotA, '瞬间换牌'); fxAura(tableId, slotB, '瞬间换牌');
   }
   function fxRedraw(tableId, slot) {
     var tb = tables[tableId]; if (!tb || slot < 0) return;
@@ -1187,6 +1545,7 @@
     var m1 = makeCardMesh(null); scene.add(m1); flyTo(m1, hp, deckPos(tb), 0, 0.45, true);
     var m2 = makeCardMesh(null); scene.add(m2); flyTo(m2, deckPos(tb), hp, 0.45, 0.45, true);
     tb.dealer.boost = 1;
+    fxAura(tableId, slot, '飞牌换底');
   }
   function fxShuffle(tableId) {
     var tb = tables[tableId]; if (!tb) return;
@@ -1245,6 +1604,61 @@
     return true;
   }
 
+  /* ---------------- v1.13 第一人称前景手: 只露一只手托着扇形底牌 (氛围层) ----------------
+   * 挂在 camera 子级: 手掌+手指的简化风格化几何 + 两张沿用现有牌面贴图的底牌扇形展开。
+   * 显隐由 syncTable 按过滤视图决定 (有底牌且未弃牌且本手未结束 -> 举起), lift 在 animate 里平滑过渡。
+   * 这是第一人称「不渲染本人化身」口径的唯一例外: 只露手, 不露身体/脸/名牌。 */
+  function buildFpHand() {
+    fpHand = new THREE.Group();
+    fpHand.position.set(-0.26, -0.27, -0.74); // 举稳位: 手在画面左下托牌扇 (避开正中注额筹码塔的遮挡, 与 HUD 大牌上下错开)
+    fpHand.rotation.x = 0.12;
+    fpHand.visible = false;
+    // 手部在镜头前处于主光背侧, 纯标准材质会糊进暗部: 加自发光暖色让手型读得出 (风格化补光)
+    var skinMat = new THREE.MeshStandardMaterial({ color: SKIN, roughness: 0.6, emissive: 0x3a2413, emissiveIntensity: 0.35 });
+    // 袖口: 深色西装袖 + 金色袖扣带
+    var sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.145, 0.26),
+      stdMat('fpSleeve', { color: 0x232028, roughness: 0.7 }));
+    sleeve.position.set(0, -0.185, 0.11); sleeve.rotation.x = 0.5; fpHand.add(sleeve);
+    var cuff = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.06),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    cuff.position.set(0, -0.132, 0.055); cuff.rotation.x = 0.5; fpHand.add(cuff);
+    // 手掌: 压扁的球体 (手背朝向镜头), 顶在牌扇下缘之后
+    var palm = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), skinMat);
+    palm.scale.set(1.35, 0.62, 1.5); palm.position.set(0, -0.06, 0.03); fpHand.add(palm);
+    // 四指: 压在牌面下三分之一 (牌扇前倾, 牌面在手空间 z≈+0.01..+0.05, 手指须在其前方 z≈+0.09 才不被牌面遮挡)
+    for (var fi = 0; fi < 4; fi++) {
+      var fx = -0.066 + fi * 0.044;
+      var finger = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.022, 0.19, 8), skinMat);
+      finger.position.set(fx, 0.03, 0.088);
+      finger.rotation.x = 0.25 + (fi % 2) * 0.05;
+      finger.rotation.z = (fi - 1.5) * 0.05;
+      fpHand.add(finger);
+      var tip = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), skinMat);
+      tip.position.set(fx + (fi - 1.5) * 0.004, 0.118, 0.065);
+      fpHand.add(tip);
+    }
+    // 拇指: 右侧扣牌 (同样须在牌面前方)
+    var thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.115, 8), skinMat);
+    thumb.position.set(0.105, -0.03, 0.075); thumb.rotation.z = -0.62; thumb.rotation.x = 0.35;
+    fpHand.add(thumb);
+    // 扇形双牌: fanGroup (绕视线轴扇开) -> tiltGroup (牌面朝镜头) -> 现有牌面 mesh
+    fpHandState.fanCards = [];
+    [[-1, 0.17, -0.045, -0.018], [1, -0.17, 0.045, -0.034]].forEach(function (cfg) {
+      var fan = new THREE.Group();
+      fan.position.set(cfg[2], -0.03, cfg[3]);
+      fan.rotation.z = cfg[1];
+      var tilt = new THREE.Group();
+      tilt.rotation.x = 1.13; tilt.position.y = 0.20;
+      var card = makeCardMesh(null);
+      card.scale.setScalar(0.92);
+      tilt.add(card);
+      fan.add(tilt);
+      fpHand.add(fan);
+      fpHandState.fanCards.push(card);
+    });
+    camera.add(fpHand);
+  }
+
   /* ---------------- 大厅 ---------------- */
   function init(canvas, tableCfgs, opts) {
     onTablePick = (opts && opts.onTablePick) || function () {};
@@ -1255,12 +1669,14 @@
     }
     if ('outputEncoding' in renderer && THREE.sRGBEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding;
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0e13);
-    scene.fog = new THREE.Fog(0x0b0e13, 15, 40);
+    scene.background = new THREE.Color(0x170b08); // v1.13: 暖色电影感底色 (深酒褐)
+    scene.fog = new THREE.Fog(0x170b08, 13, 40);
     camera = new THREE.PerspectiveCamera(55, 1, 0.1, 100);
     clock = new THREE.Clock();
-    scene.add(new THREE.AmbientLight(0xfff2dd, 0.62));
-    var dir = new THREE.DirectionalLight(0xffe6b0, 0.75); dir.position.set(6, 12, 4); scene.add(dir);
+    scene.add(camera); // v1.13: 前景手挂在 camera 上, 需把 camera 加入场景才渲染其子级
+    scene.add(new THREE.AmbientLight(0xffe3c0, 0.55));
+    var dir = new THREE.DirectionalLight(0xffd9a8, 0.8); dir.position.set(6, 12, 4); scene.add(dir);
+    var rim = new THREE.DirectionalLight(0xff8f5e, 0.35); rim.position.set(-8, 7, -9); scene.add(rim); // 橙红轮廓光 (无阴影, 成本低)
     // 大理石地面 (程序化纹理 + 低粗糙度高光, 假反射感来自暖光池与吊灯光晕, 不开真反射)
     var floor = new THREE.Mesh(new THREE.CircleGeometry(30, 44),
       new THREE.MeshStandardMaterial({ map: marbleTexture(), roughness: 0.32, metalness: 0.12 }));
@@ -1280,6 +1696,8 @@
       stdMat('ceil', { color: 0x0a0c10, roughness: 1 }));
     ceil.rotation.x = Math.PI / 2; ceil.position.y = 7; scene.add(ceil);
     buildDecor();
+    buildBackdrop();
+    buildFpHand();
     var tablePos = [new THREE.Vector3(-8.5, 0, -4), new THREE.Vector3(8.5, 0, -4), new THREE.Vector3(0, 0, 7.5)];
     tableCfgs.forEach(function (t, i) { buildTable(t, tablePos[i]); });
     tablePos.forEach(function (p) { chandLights.push(makeChandelier(p.x, p.z)); });
@@ -1456,6 +1874,50 @@
         }
       }
     });
+    // v1.13 技能流光: 旋转/公转光点/上升/淡出, 到期回收
+    for (var aui = auras.length - 1; aui >= 0; aui--) {
+      var au = auras[aui];
+      au.ttl -= dt;
+      if (au.ttl <= 0) {
+        scene.remove(au.group);
+        au.rings.forEach(function (r) { if (r.material && r.material.dispose) r.material.dispose(); });
+        auras.splice(aui, 1);
+        continue;
+      }
+      var kk = au.ttl / au.max, age = au.max - au.ttl;
+      au.group.rotation.y += dt * 3.2 * au.spin;
+      au.group.position.y += dt * 0.12;
+      au.rings.forEach(function (r, ri) {
+        r.rotation.z += dt * (2 + ri) * au.spin;
+        if (r.material) r.material.opacity = 0.65 * kk;
+        var sc = 1 + (1 - kk) * 0.45; r.scale.set(sc, sc, sc);
+      });
+      au.sprites.forEach(function (s, sIdx) {
+        var aa = au.phase + sIdx * (Math.PI * 2 / 6) + age * 4.2 * au.spin;
+        s.position.set(Math.cos(aa) * 0.36, Math.sin(age * 5 + sIdx) * 0.07 + age * 0.16, Math.sin(aa) * 0.36);
+        if (s.material) s.material.opacity = 0.55 * kk;
+      });
+      if (au.core && au.core.material) au.core.material.opacity = 0.3 * kk;
+    }
+    // v1.13 围观者待机: 轻微呼吸起伏 + 缓慢转头 (只动 y/朝向, 成本可忽略)
+    for (var cwi = 0; cwi < crowdFigs.length; cwi++) {
+      var cf = crowdFigs[cwi];
+      cf.position.y = Math.sin(t * 1.25 + cf.userData.phase) * 0.012;
+      cf.rotation.y = (cf.userData.baseRotY || 0) + Math.sin(t * 0.35 + cf.userData.phase * 2.1) * 0.07;
+    }
+    // v1.13 前景手: lift 向 target 平滑趋近 (举起/收起), 举稳后带极轻微的手持晃动
+    if (fpHand) {
+      fpHandState.lift += (fpHandState.target - fpHandState.lift) * Math.min(1, dt * 4.5);
+      if (Math.abs(fpHandState.target - fpHandState.lift) < 0.003) fpHandState.lift = fpHandState.target;
+      fpHand.visible = fpHandState.lift > 0.02;
+      if (fpHand.visible) {
+        var L = fpHandState.lift;
+        fpHand.position.y = -0.27 - (1 - L) * 0.5;
+        fpHand.position.x = -0.26 + Math.sin(t * 0.6) * 0.004 * L;
+        fpHand.rotation.x = 0.12 + (1 - L) * 0.55;
+        fpHand.rotation.z = Math.sin(t * 0.9) * 0.012 * L;
+      }
+    }
     // 飞行牌动画 (发牌/技能): 缓动 + 弧线 + 光晕拖尾
     for (var i2 = flyAnims.length - 1; i2 >= 0; i2--) {
       var a = flyAnims[i2];
@@ -1499,10 +1961,13 @@
     mode = 'table'; focusTable = tableId; focusSeat = seatIdx || 0;
     tb.rt.mySlot = -1; // 让 syncTable 按视图里的实际座位重新对镜头
     joyVec.x = 0; joyVec.y = 0;
+    if (camera.fov !== undefined) { camera.fov = 63; camera.updateProjectionMatrix(); } // v1.13: 对局广角纳入前景手+对面人物
     applySeatCamera(tb, focusSeat);
   }
   function setLobbyView() {
     mode = 'lobby'; focusTable = null; fpEye = null; fpLook = null;
+    if (camera.fov !== undefined) { camera.fov = 55; camera.updateProjectionMatrix(); }
+    fpHandState.target = 0; // 离桌收起前景手
     Object.keys(tables).forEach(function (id) {
       var tb = tables[id], rt = tb.rt;
       tb.title.visible = true;
@@ -1510,6 +1975,10 @@
       Object.keys(rt.cardMeshes).forEach(function (k) { rt.cardMeshes[k].visible = false; });
       if (rt.figGroup) rt.figGroup.visible = false;
       if (rt.chipGroup) rt.chipGroup.visible = false;
+      if (rt.betGroups) { // v1.13: 注额筹码塔离桌隐藏并清账, 再入座按视图重建
+        Object.keys(rt.betGroups).forEach(function (k) { if (rt.betGroups[k]) rt.betGroups[k].visible = false; });
+        rt.betShown = {};
+      }
       rt.handIndex = -1; rt.boardCount = 0; rt.potShown = -1; rt.mySlot = -1; rt.figKey = ''; rt.actorSlot = -1;
     });
   }
@@ -1527,14 +1996,18 @@
       titleVisible: tb ? tb.title.visible : null,
       myChairVisible: tb && tb.rt.mySlot >= 0 ? tb.chairs[tb.rt.mySlot % tb.cfg.seats].visible : null,
       emotes: emotes,
-      figRoles: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.role; }) : [] // v1.8: 当前桌化身角色列表 (冒烟断言用)
+      figRoles: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.role; }) : [], // v1.8: 当前桌化身角色列表 (冒烟断言用)
+      // v1.13 新增观测项: 三角面数 (桩环境无 renderer.info 时为 null) / 前景手举起量 / 围观者与流光计数
+      triangles: (renderer && renderer.info && renderer.info.render) ? renderer.info.render.triangles : null,
+      handLift: +fpHandState.lift.toFixed(3), handTarget: fpHandState.target,
+      crowd: crowdFigs.length, auras: auras.length
     };
   }
 
   window.Casino3D = {
     init: init, dealAnim: dealAnim, setTableView: setTableView, setLobbyView: setLobbyView,
     walkTo: walkTo, setJoystick: setJoystick, resize: resize, ready: ready,
-    syncTable: syncTable, fxSwap: fxSwap, fxRedraw: fxRedraw, fxShuffle: fxShuffle, fxHighlight: fxHighlight,
+    syncTable: syncTable, fxSwap: fxSwap, fxRedraw: fxRedraw, fxShuffle: fxShuffle, fxHighlight: fxHighlight, fxAura: fxAura,
     debugState: debugState,
     EMOTES: EMOTES, EMOTE_MS: EMOTE_MS, showEmote: showEmote, drawFaceIcon: drawFaceIcon
   };
