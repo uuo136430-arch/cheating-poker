@@ -1190,6 +1190,10 @@
     loadScriptTag('js/gltf-loader.js').then(function () {
       return loadScriptTag('js/models-data.js');
     }).then(function () {
+      // v1.18 部署拆分: 模型数据因单包推送体积限制拆为 6 包 (models-data.js + -b..-f), 顺序加载合并进同一 MODELS_DATA
+      var parts = ['js/models-data-b.js', 'js/models-data-c.js', 'js/models-data-d.js', 'js/models-data-e.js', 'js/models-data-f.js'];
+      return parts.reduce(function (p, src) { return p.then(function () { return loadScriptTag(src); }); }, Promise.resolve());
+    }).then(function () {
       if (!window.MODELS_DATA || !THREE.GLTFLoader) throw new Error('models data missing');
       var loader = new THREE.GLTFLoader();
       var keys = Object.keys(window.MODELS_DATA);
