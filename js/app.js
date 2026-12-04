@@ -10,13 +10,14 @@
     { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x23202b, dressCss: '#2a2438', hair: 0x14100c, hairStyle: 2 } }
   ];
   var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao', 'shiyijian', 'chenjincheng', 'qimeng', 'longwu', 'sanshu', 'dajun'];
-  /* v1.14: AI 对手就是九名角色本人, 不再有绰号人物 —— 从角色阵容中不重复随机抽取
-   * (排除 exclude 里已占用的角色), AI 座位的显示名恒等于其角色名 (E.ROLES[key].name),
-   * 引擎座位/3D 化身/名牌/日志自始至终只有角色这一套身份。 */
-  function drawAiRoles(exclude, count) {
-    var pool = ROLE_KEYS.filter(function (k) { return exclude.indexOf(k) < 0; });
-    for (var i = pool.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp; }
-    return pool.slice(0, count);
+  /* v1.14: AI 对手就是九名角色本人, 不再有绰号人物, AI 座位的显示名恒等于其角色名
+   * (E.ROLES[key].name), 引擎座位/3D 化身/名牌/日志自始至终只有角色这一套身份。
+   * v1.15: 本游戏本来就允许同桌出现相同角色 —— 每个 AI 座位独立从 9 角色中有放回
+   * 随机抽取, 不排除真人所选角色、座位之间也不去重 (可与真人撞角, AI 之间也可重复)。 */
+  function drawAiRoles(count) {
+    var out = [];
+    for (var i = 0; i < count; i++) out.push(ROLE_KEYS[Math.floor(Math.random() * ROLE_KEYS.length)]);
+    return out;
   }
   var testAiRoles = null; // 冒烟测试钩子: 指定 AI 角色序列 (正常游玩恒为 null)
 
@@ -246,7 +247,7 @@
     myTable = pendingTable; mySeat = selSeat;
     var occ = {};
     occ[mySeat] = { name: myName(), role: selRole };
-    var aiRoles = testAiRoles ? testAiRoles.slice(0, myTable.seats - 1) : drawAiRoles([selRole], myTable.seats - 1);
+    var aiRoles = testAiRoles ? testAiRoles.slice(0, myTable.seats - 1) : drawAiRoles(myTable.seats - 1);
     testAiRoles = null;
     var aiIdx = 0;
     for (var i = 0; i < myTable.seats; i++) if (i !== mySeat) {
@@ -397,8 +398,7 @@
     Object.keys(hostOccupants).forEach(function (s) { occ[s] = { name: hostOccupants[s].name, role: hostOccupants[s].role, ai: false }; });
     if (Object.keys(occ).length < 2 && !$('chkAIFill').checked) { alert('至少需要 2 名玩家(或勾选 AI 补位)'); return; }
     if ($('chkAIFill').checked) {
-      var usedRoles = Object.keys(occ).map(function (s) { return occ[s].role; });
-      var fillRoles = drawAiRoles(usedRoles, myTable.seats - Object.keys(occ).length);
+      var fillRoles = drawAiRoles(myTable.seats - Object.keys(occ).length);
       var fi = 0;
       for (var i = 0; i < myTable.seats; i++) if (!occ[i]) { var frk = fillRoles[fi++]; occ[i] = { name: E.ROLES[frk].name, role: frk, ai: true }; }
     }
