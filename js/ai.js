@@ -39,6 +39,36 @@
 })(typeof self !== 'undefined' ? self : this, function (E) {
   'use strict';
 
+  /* ============================================================
+   * v6 理解层候选组件 (逐件独立开关、逐件单独验收; 开关由环境变量
+   * V6FLAGS 注入, 逗号分隔: def,acc,hor,tgt,frg,ctr。全部关闭时与
+   * v4 正式版逐字节同构的行为):
+   *   def 防御预置 EV 化: 预置期望拦截收益 vs 留到下街的期望, 替代公式阈值
+   *     (预置制口径; 21:46 预置取消后由 def2 取代, 本开关仅留档对照);
+   *   def2 防御并入技能阶段统一选择: 防御作为候选技能与本街主动计划
+   *     走同一 EV 比较 (最终口径: 无防御阶段, 每街至多一技能);
+   *   acc 指控时机 EV 化: 造牌者后续期望追加投入 vs 立即没收的锁定价值;
+   *   hor 技能街预算规划: 剩余技能数 > 剩余技能街数时概率门技能必须出手;
+   *   tgt 目标选择期望化: pickTarget 计分加入对手画像的期望变现因子;
+   *   frg 造牌被抓概率精修: 按街道/摊牌倾向/承诺度估计每名对手的亮牌概率;
+   *   ctr 反制链二阶: 防御折价按防御种类区分后果 + 催眠按本街出手概率加权。
+   * 铁律 (吸取 v5 教训): 信息单调性——所有组件只用 v4 已有的精确已知
+   * 信息 (引擎状态/本人情报/公开画像) 做更对的决策, 绝不用估计替代
+   * 任何精确已知量。扑克大脑与引擎均未动; 全部组件按技能属性推导,
+   * 零角色分支。
+   * ============================================================ */
+  /* v6 出货配置 (2026-12-04 总验收达标采纳, 报告 sim-results/understanding-v6.md):
+   * def2/acc/frg/ctr 常开; def (预置制, 已被规则变更淘汰)/hor/tgt
+   * (逐件验收未达标) 代码保留但常关, 与验收候选逐决策等价。 */
+  const V6FLAGS = ['def2', 'acc', 'frg', 'ctr'];
+  const F_DEF = V6FLAGS.indexOf('def') >= 0;
+  const F_DEF2 = V6FLAGS.indexOf('def2') >= 0;
+  const F_ACC = V6FLAGS.indexOf('acc') >= 0;
+  const F_HOR = V6FLAGS.indexOf('hor') >= 0;
+  const F_TGT = V6FLAGS.indexOf('tgt') >= 0;
+  const F_FRG = V6FLAGS.indexOf('frg') >= 0;
+  const F_CTR = V6FLAGS.indexOf('ctr') >= 0;
+
   function ri(rnd, n) { return Math.floor(rnd() * n); }
   function cmpScore(a, b) {
     for (let i = 0; i < Math.max(a.length, b.length); i++) {
@@ -149,6 +179,22 @@
     return !o.luckFired && E.ROLES[o.role].skills.some(k => SKILL_KB[k] && SKILL_KB[k].deflects);
   }
 
+  /* ---------- v6 共用: 某技能在某街被其持有者打出的基准概率 ----------
+   * 只用于期望计算 (防御 EV / 催眠二阶加权), 由技能类别与街道推导,
+   * 全员同一张表; 需公共牌的技能在翻前恒为 0 (引擎无牌可用)。
+   * 数值口径来自 v4 各 plan 函数的 roll 概率量级 (情报早街高频、操控
+   * 与干扰晚街冲刺、牌堆类随公共牌增多升值)。 */
+  const USE_PROB = {
+    info: [0.78, 0.55, 0.62], manip: [0.45, 0.70, 0.85],
+    disrupt: [0.55, 0.70, 0.85], deck: [0.35, 0.60, 0.80], self: [0.40, 0.55, 0.70]
+  };
+  function useProb(k, street) {
+    const kb = SKILL_KB[k] || {};
+    if (kb.needsBoard && street < 1) return 0;
+    const row = USE_PROB[E.SKILL_CLASS[k]] || [0.5, 0.6, 0.7];
+    return row[Math.max(0, Math.min(2, street))];
+  }
+
   /* ---------- 全桌威胁评估: 每名对手还剩什么能打我, 按类别汇总 ---------- */
   function tableThreat(e, p) {
     const per = new Map();
@@ -177,8 +223,33 @@
   /* ---------- 对手未用防御能挡哪类来袭 (预置与否不可见, 按风险折价) ---------- */
   function defenseCover(o) {
     const def = E.ROLES[o.role].skills.find(s => E.SKILLS[s].kind === 'defense');
-    if (!def || o.defenseUsed || o.skillsUsed[def]) return [];
+    if (!def || o.skillsUsed[def]) return [];
     return DEF_COVER[def] || [];
+  }
+  function defenseKindOf(o) {
+    return E.ROLES[o.role].skills.find(s => E.SKILLS[s].kind === 'defense') || null;
+  }
+  /* v6·ctr: 来袭类别 cls 打向 o 时的目标计分折价系数。关闭时与 v4 完全
+   * 一致 (覆盖到该类一律 ×0.35); 开启时按防御种类的实际后果二阶区分
+   * (系数已含「对方是否已预置不可见」的预置概率折算):
+   *   硬挡类 (意念对抗/暗中反制/以身挡牌): 预置了就是整单归零 → 0.28~0.30;
+   *   障眼遁术: 操控被转去牌堆, 我拿到随机牌而非目标牌, 仍有部分收益 → 0.55;
+   *   将计就计: 换牌照常发生, 对方在「留/退」中逆向选择, 我的期望收益
+   *     被逆向选择吃掉一半多 → 0.45;
+   *   替身娃娃 (挡侦查): 拿到的是假情报, 照假情报行动比没情报更糟 → 0.22;
+   *   功力护罩 (挡干扰): 整街全挡 → 0.30。 */
+  const DEF_FACTOR2 = {
+    manip: { mindshield: 0.30, counter: 0.30, bodyshield: 0.28, misdirect: 0.55, counterplay: 0.45 },
+    info: { decoy: 0.22 },
+    disrupt: { aegis: 0.30 }
+  };
+  function defenseFactorFor(o, cls) {
+    const dk = defenseKindOf(o);
+    if (!dk || o.skillsUsed[dk]) return 1;
+    if ((DEF_COVER[dk] || []).indexOf(cls) < 0) return 1;
+    if (!F_CTR) return 0.35;
+    const m = DEF_FACTOR2[cls] || {};
+    return m[dk] != null ? m[dk] : 0.35;
   }
 
   /* ---------- 对抗式目标选择 ----------
@@ -189,6 +260,7 @@
   function pickTarget(e, p, rnd, opts) {
     opts = opts || {};
     const th = opts.base === 'threat' ? tableThreat(e, p) : null;
+    const omS = F_TGT ? omStore(e, p.id) : null;
     let best = null;
     for (const o of e.activePlayers()) {
       if (!canTarget(e, p, o)) continue;
@@ -197,7 +269,15 @@
       if (opts.base === 'invested') score = o.totalInvested * 2 + o.chips * 0.3;
       else if (opts.base === 'threat') score = (th.per.get(o.id) ? th.per.get(o.id).total : 0) * 100 + o.chips * 0.2;
       else score = o.chips;
-      if (opts.cls && defenseCover(o).indexOf(opts.cls) >= 0) score *= 0.35;
+      if (F_TGT && opts.base !== 'threat') {
+        /* v6·tgt: 期望变现因子——同样的情报/操控, 落在「后续会把更多钱
+         * 投进来、更常打到摊牌」的对手身上价值更高 (画像是公开信息建模,
+         * 不是状态直读; 因子以人群先验 0.30 为锚, 画像为先验时因子=1)。 */
+        const pr = omProfile(omS, o.id);
+        if (opts.base === 'invested') score *= 0.55 + 0.65 * (pr.wtsd / 0.30);
+        else score *= 0.50 + 0.60 * (pr.vpip / 0.30);
+      }
+      if (opts.cls) score *= defenseFactorFor(o, opts.cls);
       if ((opts.cls === 'info' || opts.cls === 'manip') && hasDeflect(o)) score *= 0.55;
       score *= 0.85 + rnd() * 0.3;
       if (!best || score > best.score) best = { t: o, score: score };
@@ -445,12 +525,96 @@
    * 先用知识库算「与我的防御对口的威胁还剩多少」(挡操控的看 manip 余量、
    * 挡侦查的看 info 余量、挡干扰的看 disrupt 余量、预警看全部), 再叠加
    * 街道 (越晚越不能浪费)、底池规模与防封印动机 (早预置=封不掉) 决定。 */
-  function aiDefense(Eng, e, id, rnd) {
-    rnd = rnd || Math.random;
+  /* ---------- v6·def: 防御预置 EV 化 ----------
+   * 防御每手只能预置一次、只覆盖预置的那一街, 故决策 = 在哪一街预置的
+   * 期望拦截收益最大。EV(街) = Σ_对手 Σ_对口技能 [本街打出概率 × 指向
+   * 我的概率 × 命中损失], 全部由精确已知状态 (对手技能余量/筹码/投入)
+   * 与共用基准表 (useProb) 算出; 下一街的 EV 额外乘「该技能活过本街
+   * 不被用掉」的存活率。本街 EV >= 下街 EV 才预置 (最后一街下街 EV=0,
+   * 自然倾向烧掉)。预警型 (coverAll) 不拦截, 其价值是情报本身, 命中
+   * 损失按情报价计 (系数 0.35); 拦截型对同街第二名以后攻击者的边际
+   * 价值递减 (防御只挡第一次)。v1.18 平级规则 (防御与主动每街共用
+   * 一个名额) 落地后, 比较两侧各扣「名额机会成本」(见 slotCost):
+   * 预置不再是免费占位, 必须赢过被它挤掉的主动技能。封印风险: 本方 AI 群体的封印选目标
+   * (sealTarget) 从不指向防御技能, 故等待期间被封的概率按 0 计入
+   * (引擎层面防御可被封, 此为对当前对手群体的如实建模)。 */
+  /* 防御在「当前街 + offset」的期望拦截收益 (def / def2 共用):
+   * Σ_对手 Σ_对口技能 [打出概率 × 指向我的概率 × 命中损失]; offset=1
+   * 时每件技能额外乘「活过本街不被用掉」的存活率。全部输入为精确已知
+   * 状态 + 共用基准表 useProb, 不含任何角色分支。 */
+  function defenseEVAt(e, p, defKey, offset) {
+    const cover = DEF_COVER[defKey] || [];
+    const coverAll = !!((SKILL_KB[defKey] || {}).coverAll);
+    const potF = 0.6 + e.potTotal() / (e.potTotal() + 30 * e.bigBlind);
+    const LOSS = { manip: 2.4, info: 0.8, disrupt: 1.4 };
+    function targetProb(o, cat) {
+      let mine = 0, tot = 0;
+      for (const x of e.activePlayers()) {
+        if (x.folded) continue;
+        const a = cat === 'info' ? x.chips : (x.totalInvested * 2 + x.chips * 0.3);
+        if (x.id === p.id) mine = a;
+        if (x.id !== o.id) tot += a;
+      }
+      return tot > 0 ? mine / tot : 0;
+    }
+    const st = e.street + offset;
+    if (st > 2) return 0;
+    const contribs = [];
+    for (const o of e.activePlayers()) {
+      if (o.id === p.id || o.folded) continue;
+      for (const k of E.ROLES[o.role].skills) {
+        const def = E.SKILLS[k];
+        if (def.kind !== 'active' || !skillReady(o, k)) continue;
+        const kb = SKILL_KB[k];
+        if (!kb || !kb.vsMe) continue;
+        const cat = kb.vsMe;
+        if (!coverAll && cover.indexOf(cat) < 0) continue;
+        let pu = useProb(k, st);
+        if (offset === 1) pu *= 1 - useProb(k, e.street);
+        if (pu <= 0) continue;
+        const loss = def.power * e.bigBlind * (coverAll ? 0.35 : (LOSS[cat] || 1)) * potF;
+        contribs.push(pu * targetProb(o, cat) * loss);
+      }
+    }
+    contribs.sort((a, b) => b - a);
+    let ev = 0;
+    contribs.forEach((c, i) => { ev += c * (coverAll || i === 0 ? 1 : 0.4); });
+    return ev;
+  }
+  function aiDefenseEV(Eng, e, id, rnd) {
     const p = e.player(id);
     if (!p || p.folded) return false;
     const defKey = E.ROLES[p.role].skills.find(s => E.SKILLS[s].kind === 'defense');
-    if (!defKey || p.defenseUsed || p.skillsUsed[defKey]) return false;
+    if (!defKey || p.skillsUsed[defKey]) return false;
+    const evAt = off => defenseEVAt(e, p, defKey, off);
+    /* 名额机会成本 (v1.18 平级规则: 防御与主动每街共用一个名额): 预置
+     * 防御 = 本街不能再用主动技能。成本分两段: 顺延损耗 (主动晚一街
+     * 价值相近, 恒定小量) + 烂手风险 (未用主动数已超过本街之后剩余街
+     * 数时, 占名额会让最弱的一件主动烂在手里, 按其价值计); 最后一街
+     * 没有顺延余地, 成本 = 本街最佳主动的期望价值。比较时两侧都扣
+     * 各自街道的名额成本, 取净值高者。 */
+    function slotCost(streetIdx) {
+      const ready = E.ROLES[p.role].skills.filter(k => E.SKILLS[k].kind === 'active' && skillReady(p, k));
+      if (!ready.length) return 0;
+      let maxPow = 0, minPow = 99;
+      for (const k of ready) { const pw = E.SKILLS[k].power || 0; if (pw > maxPow) maxPow = pw; if (pw < minPow) minPow = pw; }
+      if (streetIdx >= 2) return maxPow * e.bigBlind * 0.35;
+      let cost = 0.3 * e.bigBlind;
+      if (ready.length > 2 - streetIdx) cost += minPow * e.bigBlind * 0.35;
+      return cost;
+    }
+    const netNow = evAt(0) - slotCost(e.street);
+    if (netNow <= 0.12 * e.bigBlind) return false;
+    const netLater = e.street < 2 ? evAt(1) - slotCost(e.street + 1) : 0;
+    return netNow >= netLater;
+  }
+  function aiDefense(Eng, e, id, rnd) {
+    rnd = rnd || Math.random;
+    if (F_DEF) return aiDefenseEV(Eng, e, id, rnd);
+    const p = e.player(id);
+    if (!p || p.folded) return false;
+    const defKey = E.ROLES[p.role].skills.find(s => E.SKILLS[s].kind === 'defense');
+    if (!defKey || p.skillsUsed[defKey]) return false;
     const cover = DEF_COVER[defKey] || [];
     const th = tableThreat(e, p);
     const street = e.street;
@@ -470,6 +634,29 @@
     /* 防封印: 任一对手的封印类技能未用时, 翻前预置等于给防御上保险 (已预置=已使用) */
     if (street === 0 && anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].seals)) prob += 0.10;
     return rnd() < Math.max(0.08, Math.min(0.97, prob));
+  }
+
+  /* ---------- v6·def2: 防御并入技能阶段的统一选择 ----------
+   * 最终口径 (2026-12-04 21:46 拍板): 预置机制取消, 防御与主动同在
+   * 技能阶段秘密提交、每街至多一个, 防御效果与同街时序语义不变。
+   * 「这一街选防御还是主动还是不用」就是一道统一的 EV 比较题:
+   * 本街防御期望拦截收益 (defenseEVAt, 与 def 组件同一精确口径) 对
+   * 本街主动计划的期望价值。主动计划分两类: EV 门技能 (换牌/造牌/
+   * 换景——计划生成时已通过各自的内部估值门槛) 不被防御覆盖; 概率门
+   * 技能按 强度点 × 0.35BB 估值, 防御 EV 更高才改投防御。无主动计划
+   * 时, 防御 EV 过 0.5BB 门槛即投。防御每手仍只用一次。 */
+  function maybeDefenseSkill(e, p, act) {
+    if (e.street > 2) return null;
+    const defKey = E.ROLES[p.role].skills.find(s => E.SKILLS[s].kind === 'defense');
+    if (!defKey || p.skillsUsed[defKey]) return null;
+    if (p.sealed && p.sealed[defKey]) return null;
+    const defEV = defenseEVAt(e, p, defKey, 0);
+    if (defEV <= 0.5 * e.bigBlind) return null;
+    if (!act) return { type: defKey };
+    const k = act.type;
+    if (k === 'swap' || k === 'forge' || k === 'boardswap') return null;
+    const actVal = (E.SKILLS[k].power || 0) * e.bigBlind * 0.35;
+    return defEV > actVal ? { type: defKey } : null;
   }
 
   /* ---------- 搓牌选点: 返回 {slot, newRank} 或 null ----------
@@ -643,6 +830,18 @@
    * ② 必然安全: 孪生牌已知是死牌 (已知不在任何人手里/牌堆的牌) —— 返回 0;
    * ③ 其余按"摊牌将亮出的未知牌张数 / 未知牌池"估算: 未来公共牌 +
    *    每名未弃牌对手按其摊牌倾向折算的底牌张数。 */
+  /* v6·frg: 对手 o 在「本手打到摊牌」条件下其底牌被亮出的概率估计。
+   * 精修点 (相对 v4 的单一 wtsd 公式): 街道基线 (越深的街, 还在局里的人
+   * 越可能留到摊牌) × 本人摊牌倾向 (画像) × 承诺度修正 (已全下者摊牌
+   * 必亮牌、深投入者更难弃牌)。关闭 frg 时不调用本函数。 */
+  function oppShowProb(e, p, o) {
+    const pr = omProfile(omStore(e, p.id), o.id);
+    const base = [0.34, 0.48, 0.66, 1.0][e.street] || 0.5;
+    let q = base * (0.55 + 0.75 * (pr.wtsd / 0.30));
+    if (o.allin) q += 0.30;
+    if (o.totalInvested >= 25 * e.bigBlind) q += 0.08;
+    return Math.min(0.97, Math.max(0.02, q));
+  }
   function forgeRisk(e, p, forgedCode) {
     /* 规划版: 候选牌尚未生成, 本人底牌同码的情形由 planForge 预先剔除 */
     const known = collectKnown(e, p);
@@ -660,8 +859,11 @@
     let shownUnknown = 5 - e.board.length;
     for (const o of e.activePlayers()) {
       if (o.id === p.id || o.folded) continue;
-      const pr = omProfile(s, o.id);
-      shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+      if (F_FRG) shownUnknown += 2 * oppShowProb(e, p, o);
+      else {
+        const pr = omProfile(s, o.id);
+        shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+      }
     }
     return Math.min(0.95, shownUnknown / unseen);
   }
@@ -689,8 +891,11 @@
     let shownUnknown = 5 - e.board.length;
     for (const o of e.activePlayers()) {
       if (o.id === p.id || o.folded) continue;
-      const pr = omProfile(s, o.id);
-      shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+      if (F_FRG) shownUnknown += 2 * oppShowProb(e, p, o);
+      else {
+        const pr = omProfile(s, o.id);
+        shownUnknown += 2 * Math.min(0.85, 0.25 + 0.6 * pr.wtsd);
+      }
     }
     return Math.min(0.95, shownUnknown / unseen);
   }
@@ -1032,10 +1237,14 @@
    * 情报 (揭示技能清单类: 越晚信息越全)。每个技能的动作参数由其参数
    * 生成器给出 (与技能一一对应, 属"按技能清单分发"的合法用途, 不含
    * 任何角色判断)。 */
-  function aiSkill(Eng, e, id, rnd) {
+  function aiSkillPlan(Eng, e, id, rnd) {
     rnd = rnd || Math.random;
     const p = e.player(id);
     if (!p || p.folded || p.hole.length < 2) return null;
+    /* v1.18 规则变更 (防御与主动平级, 每街只能用一个技能): 本街已预置防御
+     * (streetSkillUsed 被防御占位) 时不再规划主动技能 —— 与引擎强制口径一致,
+     * 避免提交注定被拒的组合。全员同一守卫, 无角色分支。 */
+    if (p.streetSkillUsed) return null;
     const street = e.street;
     const eq = equity(e, p, rnd, 80);
     /* 被封印的技能与已用技能同等对待: 提交必被引擎拒绝且白占本街技能位,
@@ -1076,7 +1285,18 @@
         if (!canTarget(e, p, o)) continue;
         const tt = th.per.get(o.id);
         if (!tt || tt.total <= 0) continue;
-        const s = tt.total * 100 + o.chips * 0.2;
+        let s;
+        if (F_CTR) {
+          /* v6·ctr 二阶: 催眠的价值不在「对方还剩多少威胁总量」, 而在
+           * 「对方本街真会把技能打出来」的概率——按每件就绪技能的本街
+           * 基准打出率 (useProb) 加权其强度点, 快过期/街 gated 的技能
+           * 权重自然不同。 */
+          let w = 0;
+          for (const k of tt.ready) w += (E.SKILLS[k].power || 0) * useProb(k, street);
+          s = w * 100 + o.chips * 0.2;
+        } else {
+          s = tt.total * 100 + o.chips * 0.2;
+        }
         if (!best || s > best.s) best = { t: o, s: s };
       }
       if (best && roll(0.97, 0.93, 0.93)) return { type: 'hypnosis', targetId: best.t.id };
@@ -1211,7 +1431,7 @@
         if (!canTarget(e, p, o)) continue;
         if (p.staredBy && p.staredBy[o.id]) continue; // 被凝视的腿必落空
         let s = o.totalInvested * 2 + o.chips * 0.3;
-        if (defenseCover(o).indexOf('manip') >= 0) s *= 0.35; // 带操控防御的腿可能整单失败
+        s *= defenseFactorFor(o, 'manip'); // v4 口径为对口防御一律 ×0.35; v6·ctr 按防御种类分后果
         if (hasDeflect(o)) s *= 0.5;                            // 改指被动可能把一腿弹飞
         s *= 0.85 + rnd() * 0.3;
         legs.push({ o: o, s: s });
@@ -1279,6 +1499,20 @@
     if (has('shuffle')) { const a = planShuffle(); if (a) return a; }
     if (has('observe')) { const a = planObserve(); if (a) return a; }
 
+    /* v6·hor: 技能街预算规划——剩余未用主动技能数 > 本街之后剩余的技能
+     * 街数时, 本街必须打出一张, 否则必有技能烂在手里 (未用技能的期望
+     * 恒为 0)。只强迫「概率门」技能 (情报/干扰/换底/洗牌/回收/借刀),
+     * EV 门技能 (换牌/造牌/换景) 的不出手是估值结论, 不被预算推翻。 */
+    if (F_HOR && mine.length > (2 - street)) {
+      const border = ['hypnosis', 'deathstare', 'listen', 'markeye', 'peek', 'prophecy',
+        'seal', 'dreamfog', 'blindfold', 'recycle', 'redraw', 'borrowknife', 'shuffle', 'observe'];
+      for (const k of border) {
+        if (!has(k)) continue;
+        const a = forcedAction(k);
+        if (a) return a;
+      }
+    }
+
     /* 兜底: 转牌街 (最后一个技能街) 本手还没用过任何技能时强制打出一张 */
     if (street === 2 && usedCount(p) === 0) {
       const order = ['hypnosis', 'deathstare', 'listen', 'markeye', 'peek', 'prophecy',
@@ -1291,6 +1525,18 @@
       }
     }
     return null;
+  }
+
+  /* aiSkill 入口: 先按通用框架规划主动技能; v6·def2 开启时再把防御
+   * 作为同街候选并入统一 EV 比较 (见 maybeDefenseSkill), 胜出则改投
+   * 防御。def2 关闭时与 v4 入口行为完全一致。 */
+  function aiSkill(Eng, e, id, rnd) {
+    rnd = rnd || Math.random;
+    const act = aiSkillPlan(Eng, e, id, rnd);
+    if (!F_DEF2) return act;
+    const p = e.player(id);
+    if (!p || p.folded) return act;
+    return maybeDefenseSkill(e, p, act) || act;
   }
 
   /* ---------- 将计就计待决: true=保留换来的牌, false=换回原牌 (按牌力/权益比较) ---------- */
@@ -1328,13 +1574,35 @@
       const off = e.player(p.evidence.offenderId);
       if (off && !off.folded) {
         const aliveN = e.activePlayers().length - 1;
-        const offInvBB = off.totalInvested / Math.max(1, e.bigBlind);
-        let ap = 0.45;
-        if (aliveN <= 1) ap = 1;
-        else if (offInvBB >= 15) ap = 0.95;
-        else if (e.street === 3) ap = 0.9;
-        else if (e.street === 2) ap = 0.7;
-        if (rnd() < ap) return { type: 'accuse' };
+        if (F_ACC) {
+          /* v6·acc: 指控时机 EV 化。指控是免费动作且造牌者一被指控即弃牌、
+           * 已投入全留池, 故「等」的唯一收益是造牌者后续追加的死钱, 唯一
+           * 成本是窗口关闭 (河牌行动结束/只剩我与造牌者时立即指控)。比较:
+           *   锁定价值 = 造牌者已投入 + 其当前底池权益份额 (按存活人数均分
+           *     的一半计入我的捕获份额);
+           *   期望追加 = min(其剩余筹码, 底池×0.55×活跃度×剩余街数×0.5),
+           *     活跃度由其公开画像 (入池/激进, 先验锚定) 推导。
+           * 期望追加 < 0.6×锁定价值 + 2BB 时立即指控, 否则放行一街。 */
+          if (aliveN <= 1) return { type: 'accuse' };
+          if (e.street === 3) { if (rnd() < 0.95) return { type: 'accuse' }; }
+          else {
+            const bb = Math.max(1, e.bigBlind);
+            const potNow = e.potTotal();
+            const prA = omProfile(omStore(e, p.id), off.id);
+            const actScore = (prA.vpip / 0.30 + prA.aggR / 0.35) / 2;
+            const growthBB = Math.min(off.chips, potNow * 0.55 * actScore * (3 - e.street) * 0.5) / bb;
+            const removalBB = off.totalInvested / bb + (potNow / bb) * (1 / (aliveN + 1)) * 0.5;
+            if (growthBB < 0.6 * removalBB + 2) return { type: 'accuse' };
+          }
+        } else {
+          const offInvBB = off.totalInvested / Math.max(1, e.bigBlind);
+          let ap = 0.45;
+          if (aliveN <= 1) ap = 1;
+          else if (offInvBB >= 15) ap = 0.95;
+          else if (e.street === 3) ap = 0.9;
+          else if (e.street === 2) ap = 0.7;
+          if (rnd() < ap) return { type: 'accuse' };
+        }
       }
     }
     const call = e.callAmount(p.id);

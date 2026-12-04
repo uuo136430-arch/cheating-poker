@@ -31,7 +31,6 @@
   var guestPlayerId = null;
   var lastView = null;
   var driveTimer = null;
-  var defAutoSkipKey = null; // v1.11: 防御阶段无决策时已自动应答的阶段标识 (handIndex:street), 防同一阶段重复发送
   var threeOK = false;             // THREE 初始化成功(对局 3D 可用)
   var fxState = { hand: -1, logCount: 0 }; // 技能特效: 已消费的过滤日志位置
   var wrapHome = null;             // #casinoWrap 在大厅里的原始位置(离桌时还原)
@@ -292,7 +291,7 @@
   function needsAI() {
     if (!S) return false;
     var e = S.engine;
-    if (e.phase === 'defense' || e.phase === 'skill') return [...e.awaiting].some(function (id) { return S.ai.has(id); });
+    if (e.phase === 'skill') return [...e.awaiting].some(function (id) { return S.ai.has(id); });
     if (e.phase === 'betting') return e.currentActorId && S.ai.has(e.currentActorId);
     return false;
   }
@@ -303,9 +302,7 @@
   function stepAI() {
     if (!S) return;
     var e = S.engine, acted = false;
-    if (e.phase === 'defense') {
-      for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitDefense(id, aiDefense(e, id)); acted = true; break; }
-    } else if (e.phase === 'skill') {
+    if (e.phase === 'skill') {
       for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitSkill(id, aiSkill(e, id)); acted = true; break; }
     } else if (e.phase === 'betting' && e.currentActorId && S.ai.has(e.currentActorId)) {
       var actorP = e.player(e.currentActorId);
@@ -317,7 +314,6 @@
 
   /* ================= AI 策略 (实现在 js/ai.js, 按角色×街道, 有模拟统计验证) ================= */
   var AI = window.PokerAI;
-  function aiDefense(e, id) { return AI ? AI.aiDefense(E, e, id, Math.random) : false; }
   function aiSkill(e, id) { return AI ? AI.aiSkill(E, e, id, Math.random) : null; }
   function aiBet(e, id) { return AI ? AI.aiBet(E, e, id, Math.random) : { type: 'check' }; }
   function aiChoice(e, id) { return AI && AI.aiChoice ? AI.aiChoice(E, e, id, Math.random) : true; }
@@ -386,7 +382,7 @@
   }
   function updateWaitInfo() {
     if (mode !== 'host') return;
-    var names = lobbySeats().map(function (s) { return (s.seat + 1) + '号 ' + s.name + '(' + E.ROLES[s.role].name + ')'; }).join('、');
+    var names = lobbySeats().map(function (s) { return (s.seat + 1) + '号 ' + s.name + (s.name !== E.ROLES[s.role].name ? '(' + E.ROLES[s.role].name + ')' : ''); }).join('、');
     $('waitInfo').textContent = '已入座: ' + (names || '暂无') + ' · 凑齐≥2人后点「开始对局」(勾选AI补位可补满空位)';
   }
   function broadcastViews() {
@@ -453,8 +449,7 @@
   function applyAction(pid, kind, payload) {
     if (!S) return;
     var e = S.engine, ok = false;
-    if (kind === 'defense') ok = e.submitDefense(pid, !!payload);
-    else if (kind === 'skill') ok = e.submitSkill(pid, payload || null);
+    if (kind === 'skill') ok = e.submitSkill(pid, payload || null);
     else if (kind === 'choice') ok = e.submitChoice(pid, !!(payload && payload.keep)); // v1.8 将计就计待决 (联机走现有动作通道)
     else if (kind === 'bet') ok = e.submitAction(pid, payload);
     if (ok !== false) afterEngineChange();
@@ -543,7 +538,7 @@
       try { Casino3D.syncTable(view, myId); } catch (err) {}
       driveFxFromLogs(view, myId);
     }
-    $('streetInfo').textContent = '第 ' + view.handIndex + ' 手 · ' + view.streetName + ' · 阶段: ' + ({ defense: '防御预置', skill: '技能提交', betting: '下注', complete: '本手结束', idle: '等待开始' }[view.phase] || view.phase);
+    $('streetInfo').textContent = '第 ' + view.handIndex + ' 手 · ' + view.streetName + ' · 阶段: ' + ({ skill: '技能提交', betting: '下注', complete: '本手结束', idle: '等待开始' }[view.phase] || view.phase);
     $('potInfo').textContent = '底池 ' + fmtBB(view.pot);
     var board = view.board.map(function (c) { return cardHtml(c); }).join('');
     for (var i = view.board.length; i < 5; i++) board += cardHtml(null);
@@ -554,7 +549,7 @@
       var es = emoteState[p.id]; // v1.7: 对手名牌上方的表情气泡 (DOM 版, 与 3D 气泡同步)
       var bubbleHtml = es ? '<div class="emoteBubble"><canvas width="46" height="46" data-emote-icon="' + es.emote + '"></canvas><span>' + esc(EMOTE_IDS[es.emote] || '') + '</span></div>' : '';
       return '<div class="opp' + (view.actorId === p.id ? ' turn' : '') + (p.folded ? ' folded' : '') + '">' + bubbleHtml +
-        '<div class="nm">' + esc(p.name) + ' <span class="mini">' + p.roleName + (p.isButton ? ' · 庄' : '') + '</span></div>' +
+        '<div class="nm">' + esc(p.name) + (p.name !== p.roleName ? ' <span class="mini">' + p.roleName + (p.isButton ? ' · 庄' : '') + '</span>' : (p.isButton ? ' <span class="mini">庄</span>' : '')) + '</div>' +
         '<div class="cards">' + cards + '</div>' +
         // 对手名牌只显示公开信息(昵称/角色/筹码/注额/状态): 技能使用情况是隐藏信息, 绝不在名牌出现;
         // 自己的已用技能只在下方自己的技能面板里看
@@ -564,7 +559,7 @@
     if (view.me) {
       $('myCards').innerHTML = view.me.hole.map(function (c) { return cardHtml(c); }).join('');
       var meP = view.players.find(function (p) { return p.id === myId; });
-      $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>(' + (meP ? meP.roleName : '') + ') · 筹码 ' + fmtBB(view.me.chips) +
+      $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>' + (meP && meP.name !== meP.roleName ? '(' + meP.roleName + ')' : '') + ' · 筹码 ' + fmtBB(view.me.chips) +
         (meP && meP.streetBet ? ' · 本轮注 ' + fmtBB(meP.streetBet) : '') + (view.me.canAccuse ? ' · <span style="color:#ff8080">已掌握出千证据!</span>' : '');
       renderIntel(view);
     }
@@ -621,7 +616,7 @@
           var caster = -1;
           if (line.indexOf('你') === 0) caster = mySlot;
           else {
-            var cm = line.match(/^(.+?)(?:用「|使用「|发动「|预置「|表演「|的「)/);
+            var cm = line.match(/^(.+?)(?:用「|使用「|发动「|表演「|的「)/);
             if (cm && slotOf[cm[1]] !== undefined) caster = slotOf[cm[1]];
           }
           if (caster >= 0) Casino3D.fxAura(tid, caster, sm[1]);
@@ -660,67 +655,21 @@
     }).join('<br>');
   }
 
-  /* ================= 阶段面板(防御/技能/下注) ================= */
-  /* v1.11: 防御阶段「无可决策项」判定 (与下方防御分支一一对应):
-   *  - 'nodef'  : 没有预置型防御技能 (如三叔: 防御是被动「狗屎运」, 全手自动生效)
-   *  - 'sealed' : 防御技能已被「飞针封穴」封印至本手结束
-   *  - 'used'   : 防御本手已预置过 (每手 1 次, 预置即算使用)
-   * 三种情形都没有真实决策, 不弹面板、不等点「继续」, 由 autoSkipDefense 自动提交「不预置」。
-   * 防御未使用且可用时返回 null, 维持原流程 (预置/不预置二选一, 不许跳过)。 */
-  function defenseSkipReason(me) {
-    var def = me.skills.find(function (s) { return s.kind === 'defense'; });
-    if (!def) return 'nodef';
-    if (def.sealed) return 'sealed';
-    if (def.used) return 'used';
-    return null;
-  }
-  /* 自动跳过只改 app 层流程: 引擎的防御阶段与提交校验不变, 这里只是替玩家发出与手动点
-   * 「继续/不预置」完全相同的提交——单人/房主走 applyAction, 客人走 myAction 自动发给房主。
-   * 同一街只自动应答一次 (defAutoSkipKey), 发送前再复核仍停在同一防御阶段且仍在等我提交。 */
-  function autoSkipDefense(view, myId) {
-    var key = view.handIndex + ':' + view.street;
-    if (defAutoSkipKey === key) return;
-    defAutoSkipKey = key;
-    setTimeout(function () {
-      if (!lastView || lastView.phase !== 'defense') return;
-      if ((lastView.handIndex + ':' + lastView.street) !== key) return;
-      if (!lastView.awaiting || !lastView.awaiting.includes(myId)) return;
-      myAction('defense', false);
-    }, 0);
-  }
+  /* ================= 阶段面板(技能/下注) ================= */
   function renderPhasePanel(view, myId) {
     var panel = $('phasePanel');
     var me = view.me;
     if (!me) { panel.innerHTML = ''; return; }
-    if (view.phase !== 'defense') defAutoSkipKey = null; // 离开防御阶段即清自动应答标记, 防跨手/跨街误判重复
     var myTurnWaiting = view.awaiting.includes(myId);
-    if (view.phase === 'defense') {
-      if (!myTurnWaiting) { panel.innerHTML = '<h4>防御预置</h4><p class="small">已提交,等待其他玩家…</p>'; return; }
-      var def = me.skills.find(function (s) { return s.kind === 'defense'; });
-      var skipWhy = defenseSkipReason(me);
-      if (skipWhy) {
-        // v1.11: 无可决策项 -> 只显示一行说明, 不渲染任何按钮, 阶段自动流转
-        panel.innerHTML = '<h4>防御预置</h4><p class="small">' + (skipWhy === 'nodef'
-          ? '你没有预置型防御技能(被动防御全手自动生效),本阶段自动跳过…'
-          : skipWhy === 'sealed'
-          ? '你的防御技能「' + def.name + '」已被「飞针封穴」封印,本手内不可预置,本阶段自动跳过…'
-          : '本手防御技能已预置过(每手 1 次),后续街道不能再预置,本阶段自动跳过…') + '</p>';
-        autoSkipDefense(view, myId);
-        return;
-      }
-      panel.innerHTML = '<h4>① 防御预置(秘密 · 每手只能预置 1 次,预置即算使用)</h4>' +
-        '<p>' + def.name + ': ' + def.desc + '</p><p class="small">注意: 防御和其它技能一样每手限用 1 次——这一街预置了,后面几街就不能再预置(哪怕没被触发)。</p><div class="betBtns"><button class="primary" id="btnDefYes">预置「' + def.name + '」</button><button id="btnDefNo">不预置</button></div>';
-      var y = $('btnDefYes'); if (y) y.onclick = function () { myAction('defense', true); };
-      $('btnDefNo').onclick = function () { myAction('defense', false); };
-      return;
-    }
     if (view.phase === 'skill') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>技能提交</h4><p class="small">已提交,等待统一结算…</p>'; return; }
-      var actives = me.skills.filter(function (s) { return s.kind === 'active'; });
+      // v1.18 规则简化: 防御技能与主动技能并列在同一技能面板里二选一 (无独立防御阶段);
+      // 每条街只能用一个技能 (防御在内), 每个技能每手限用 1 次
+      var actives = me.skills.filter(function (s) { return s.kind === 'active' || s.kind === 'defense'; });
       var passives = me.skills.filter(function (s) { return s.kind === 'passive'; });
       var opps = view.players.filter(function (p) { return p.id !== myId && !p.folded; });
       var inHand = view.players.filter(function (p) { return !p.folded; }).length;
-      var html = '<h4>② 技能提交(秘密,同时提交后分层结算)</h4><div class="skillBtns">';
+      var html = '<h4>① 技能提交(秘密,同时提交后分层结算)</h4><p class="small">每条街只能用一个技能(防御在内),每个技能每手限用 1 次。</p><div class="skillBtns">';
       passives.forEach(function (s) {
         html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">(被动,自动生效,无需提交' + (s.sealed ? ';且被动技能不可被封印' : '') + ')</span><div class="desc">' + s.desc + '</div></div>';
       });
@@ -729,7 +678,8 @@
         if (s.sealed) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">已被「飞针封穴」封印,本手内不可用</span></div>'; return; }
         if (s.key === 'borrowknife' && inHand < 3) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">需 3 人及以上对局才能使用(当前在局 ' + inHand + ' 人)</span></div>'; return; }
         if (s.key === 'recycle' && !(me.discardPool && me.discardPool.length)) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">弃牌堆为空,本街不可用(有人弃牌或公共牌被换下后才有货)</span></div>'; return; }
-        html += '<div class="skillRow"><b>' + s.name + '</b><div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + skillParamsHtml(s.key, opps, view) + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
+        var params = s.kind === 'defense' ? '<span class="small">无目标,提交后本街生效</span>' : skillParamsHtml(s.key, opps, view);
+        html += '<div class="skillRow"><b>' + s.name + '</b>' + (s.kind === 'defense' ? ' <span class="desc">(防御)</span>' : '') + '<div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + params + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
       });
       html += '<button id="btnSkillPass">本阶段不使用技能</button></div>';
       panel.innerHTML = html;
@@ -741,7 +691,7 @@
       if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>' + (me.canAccuse ? '<p class="small">你有出千证据,将在轮到你时可指控</p>' : ''); return; }
       // v1.8 将计就计待决: 先二选一, 选完才能下注 (弃牌=默认保留)
       if (me.pendingChoice) {
-        panel.innerHTML = '<h4>③ 将计就计 · 待决选择</h4><p>你预置的「将计就计」已触发: 换牌已经发生。在你下注之前,选择保留换来的牌,还是换回自己的原牌——<b>只有你自己知道这个选择</b>,对方不会收到任何提示。不选直接弃牌则默认保留。</p>' +
+        panel.innerHTML = '<h4>② 将计就计 · 待决选择</h4><p>你的「将计就计」已触发: 换牌已经发生。在你下注之前,选择保留换来的牌,还是换回自己的原牌——<b>只有你自己知道这个选择</b>,对方不会收到任何提示。不选直接弃牌则默认保留。</p>' +
           '<div class="betBtns"><button class="primary" id="btnKeepCard">保留换来的牌</button><button id="btnSwapBack">换回原牌</button><button id="btnFold2">弃牌(默认保留)</button></div>';
         $('btnKeepCard').onclick = function () { myAction('choice', { keep: true }); };
         $('btnSwapBack').onclick = function () { myAction('choice', { keep: false }); };
@@ -751,7 +701,7 @@
       var call = me.callAmount;
       var meP2 = view.players.find(function (p) { return p.id === myId; });
       var allinTo = (meP2 ? meP2.streetBet : 0) + me.chips; // 全下到的总注额 (筹码), 文案按 BB 显示
-      var html2 = '<h4>③ 你的行动</h4><div class="betBtns">' +
+      var html2 = '<h4>② 你的行动</h4><div class="betBtns">' +
         (me.canAccuse ? '<button class="accuse" id="btnAccuse">🚨 指控出千!</button>' : '') +
         '<button id="btnFold">弃牌</button>' +
         (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + fmtBB(call) + '</button>') +
