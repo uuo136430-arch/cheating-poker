@@ -9,8 +9,15 @@
     { id: 't3', name: '3 人桌', seats: 3, sb: 20, bb: 40, dealer: { name: '安娜', dress: 0x1e4f9c, dressCss: '#1e4f9c', hair: 0xd9a441, hairStyle: 1 } },
     { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x23202b, dressCss: '#2a2438', hair: 0x14100c, hairStyle: 2 } }
   ];
-  var AI_NAMES = ['阿强', '老K', '小辣椒', '陈先生', '豆豆', '铁手'];
   var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao', 'shiyijian', 'chenjincheng', 'qimeng', 'longwu', 'sanshu', 'dajun'];
+  /* v1.14: AI 对手就是九名角色本人, 不再有绰号人物 —— 从角色阵容中不重复随机抽取
+   * (排除 exclude 里已占用的角色), AI 座位的显示名恒等于其角色名 (E.ROLES[key].name),
+   * 引擎座位/3D 化身/名牌/日志自始至终只有角色这一套身份。 */
+  function drawAiRoles(exclude, count) {
+    var pool = ROLE_KEYS.filter(function (k) { return exclude.indexOf(k) < 0; });
+    for (var i = pool.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp; }
+    return pool.slice(0, count);
+  }
   var testAiRoles = null; // 冒烟测试钩子: 指定 AI 角色序列 (正常游玩恒为 null)
 
   var mode = 'solo';               // solo | host | guest
@@ -239,10 +246,13 @@
     myTable = pendingTable; mySeat = selSeat;
     var occ = {};
     occ[mySeat] = { name: myName(), role: selRole };
-    var aiIdx = 0;
-    for (var i = 0; i < myTable.seats; i++) if (i !== mySeat)
-      occ[i] = { name: AI_NAMES[aiIdx % AI_NAMES.length] + '', role: (testAiRoles && testAiRoles[aiIdx]) || ROLE_KEYS[Math.floor(Math.random() * ROLE_KEYS.length)], ai: true, aiIdx: aiIdx++ };
+    var aiRoles = testAiRoles ? testAiRoles.slice(0, myTable.seats - 1) : drawAiRoles([selRole], myTable.seats - 1);
     testAiRoles = null;
+    var aiIdx = 0;
+    for (var i = 0; i < myTable.seats; i++) if (i !== mySeat) {
+      var rk = aiRoles[aiIdx++];
+      occ[i] = { name: E.ROLES[rk].name, role: rk, ai: true };
+    }
     buildSession(occ, 'seat' + mySeat);
     enterTableView();
     startNewHand();
@@ -302,7 +312,6 @@
   }
 
   /* ================= AI 策略 (实现在 js/ai.js, 按角色×街道, 有模拟统计验证) ================= */
-  function ri(n) { return Math.floor(Math.random() * n); }
   var AI = window.PokerAI;
   function aiDefense(e, id) { return AI ? AI.aiDefense(E, e, id, Math.random) : false; }
   function aiSkill(e, id) { return AI ? AI.aiSkill(E, e, id, Math.random) : null; }
@@ -388,8 +397,10 @@
     Object.keys(hostOccupants).forEach(function (s) { occ[s] = { name: hostOccupants[s].name, role: hostOccupants[s].role, ai: false }; });
     if (Object.keys(occ).length < 2 && !$('chkAIFill').checked) { alert('至少需要 2 名玩家(或勾选 AI 补位)'); return; }
     if ($('chkAIFill').checked) {
-      var aiIdx = 0;
-      for (var i = 0; i < myTable.seats; i++) if (!occ[i]) occ[i] = { name: AI_NAMES[aiIdx++ % AI_NAMES.length], role: ROLE_KEYS[ri(ROLE_KEYS.length)], ai: true };
+      var usedRoles = Object.keys(occ).map(function (s) { return occ[s].role; });
+      var fillRoles = drawAiRoles(usedRoles, myTable.seats - Object.keys(occ).length);
+      var fi = 0;
+      for (var i = 0; i < myTable.seats; i++) if (!occ[i]) { var frk = fillRoles[fi++]; occ[i] = { name: E.ROLES[frk].name, role: frk, ai: true }; }
     }
     if (!S) buildSession(occ, 'seat' + mySeat);
     else { // 后续手: 保持原引擎与筹码; 新加入的客人下一手起以 AI 位/观战处理(原型简化)
