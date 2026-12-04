@@ -405,7 +405,8 @@
   var texCache = {};
   function cardAlphaTexture() { // v3: 圆角 alpha (白=不透明), 牌面/牌背共用, alphaTest 切角出圆角
     if (texCache.cardAlpha) return texCache.cardAlpha;
-    var c = mkCanvas(256, 384), g = c.getContext('2d');
+    var c = mkCanvas(512, 768), g = c.getContext('2d'); // v3.4: 512x768 超采样 (逻辑坐标仍 256x384), 圆角边缘不再发毛
+    g.scale(2, 2);
     g.fillStyle = '#000'; g.fillRect(0, 0, 256, 384);
     g.fillStyle = '#fff';
     roundRectPath(g, 3, 3, 250, 378, 24); g.fill();
@@ -415,7 +416,8 @@
   }
   function cardBackTexture() { // v3 牌背: 深红渐变 + 金色菱格 + 回纹边 + 中央「摊牌」金徽 (与品牌一致)
     if (texCache.back) return texCache.back;
-    var c = mkCanvas(256, 384), g = c.getContext('2d');
+    var c = mkCanvas(512, 768), g = c.getContext('2d'); // v3.4: 512x768 超采样 (逻辑坐标仍 256x384)
+    g.scale(2, 2);
     g.save(); roundRectPath(g, 2, 2, 252, 380, 24); g.clip();
     var lg = g.createLinearGradient(0, 0, 256, 384);
     lg.addColorStop(0, '#932636'); lg.addColorStop(0.5, '#701424'); lg.addColorStop(1, '#520d1b');
@@ -443,6 +445,7 @@
     g.fillText('T A N P A I', 128, 240);
     g.restore();
     var tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = Math.min(maxAniso(), 8); // v3.4: 牌背此前无各向异性, 桌面斜视角发糊, 与牌面对齐
     texCache.back = tex;
     return tex;
   }
@@ -526,11 +529,15 @@
     g.restore();
     g.strokeStyle = 'rgba(120,100,60,0.55)'; g.lineWidth = 2.5; roundRectPath(g, 52, 84, 152, 216, 10); g.stroke();
   }
-  function cardTexture(card) {
-    var key = card ? card.id : 'back';
+  function cardTexture(card, hi) {
+    var key = card ? (hi ? 'H' : 'S') + card.id : 'back';
     if (texCache[key]) return texCache[key];
     if (!card) return cardBackTexture();
-    var c = mkCanvas(256, 384), g = c.getContext('2d');
+    /* v3.4: 贴图超采样 — 旧 256x384 在 iPad 上前景牌显示约 310~500 设备像素宽, 贴图被放大 1.2~2 倍必然发软。
+     * 逻辑画布仍按 256x384 坐标绘制, 靠 ctx.scale 放大实际像素: 桌面牌 2x = 512x768, 前景扇牌 3x = 768x1152。 */
+    var TS = hi ? 3 : 2;
+    var c = mkCanvas(256 * TS, 384 * TS), g = c.getContext('2d');
+    g.scale(TS, TS);
     g.save(); roundRectPath(g, 2, 2, 252, 380, 24); g.clip();
     var lg = g.createLinearGradient(0, 0, 0, 384);
     lg.addColorStop(0, '#ffffff'); lg.addColorStop(1, '#efe9d8');
@@ -655,8 +662,9 @@
     g.closePath();
   }
   function makeLabel(text, color, w, h) { // 规格保持 v1.2: 尺寸/位置由调用方控制, 这里只升级质感
-    var c = mkCanvas(256, 64);
+    var c = mkCanvas(512, 128); // v3.4: 512x128 超采样 (逻辑坐标仍 256x64), 名牌文字常驻近景, 旧 256 宽约 1:1 显示偏软
     var g = c.getContext('2d');
+    g.scale(2, 2);
     roundRectPath(g, 3, 3, 250, 58, 14);
     g.fillStyle = 'rgba(8,9,13,0.66)'; g.fill();
     g.strokeStyle = 'rgba(201,162,39,0.85)'; g.lineWidth = 2.5; g.stroke();
@@ -892,8 +900,8 @@
     grp.userData.face = face;
     return grp;
   }
-  function setCardFace(mesh, card) {
-    mesh.userData.face.material.map = cardTexture(card);
+  function setCardFace(mesh, card, hi) {
+    mesh.userData.face.material.map = cardTexture(card, hi);
     mesh.userData.face.material.needsUpdate = true;
   }
 
@@ -1383,7 +1391,7 @@
     }
     var core = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), crysMat);
     core.position.y = 5.32; grp.add(core);
-    var glow = glowSprite(0xffc978, 3.4, 0.5);
+    var glow = glowSprite(0xffc978, 1.6, 0.34); // v3.4: 旧 3.4m/0.5 的光晕精灵比灯环 (直径 1.44m) 大一倍多, 截图里吊灯顶着大团雾 — 收到贴住灯具本体
     glow.position.y = 5.35; grp.add(glow);
     var light = new THREE.PointLight(0xffd9a0, 0.55, 19);
     light.position.y = 4.9; grp.add(light);
@@ -1518,7 +1526,7 @@
       base.position.set(wx, 3.35, wz);
       base.lookAt(0, 3.35, 0);
       scene.add(base);
-      var wGlow = glowSprite(0xffc978, 1.7, 0.65);
+      var wGlow = glowSprite(0xffc978, 1.15, 0.42); // v3.4: 旧 1.7m/0.65 在截图里是悬空的白色光球, 收紧降透
       wGlow.position.set(wx * 0.985, 3.35, wz * 0.985);
       scene.add(wGlow);
     }
@@ -1756,7 +1764,7 @@
       win.position.set(wx, 4.7, wz);
       win.lookAt(0, 4.4, 0);
       scene.add(win);
-      var wGlow = glowSprite(0xffb45c, 5.2, 0.22);
+      var wGlow = glowSprite(0xffb45c, 3.8, 0.15); // v3.4: 窗前暖光晕收紧降透, 减少背景泛光洗色
       wGlow.position.set(wx * 0.97, 4.6, wz * 0.97);
       scene.add(wGlow);
     });
@@ -1774,7 +1782,7 @@
     carpet.rotation.x = -Math.PI / 2; carpet.position.y = 0.01;
     scene.add(carpet); carpet.position.x = pos.x; carpet.position.z = pos.z;
     var pool = new THREE.Mesh(new THREE.CircleGeometry(R + 1.1, 26),
-      new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffca7a, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }));
+      new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffca7a, transparent: true, opacity: 0.10, blending: THREE.AdditiveBlending, depthWrite: false })); // v3.4: 0.16->0.10, 桌面光池此前给台呢盖了一层雾
     pool.rotation.x = -Math.PI / 2; pool.position.set(pos.x, 0.016, pos.z);
     scene.add(pool);
     var felt = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.18, 36),
@@ -2026,10 +2034,18 @@
       view.players[mySlot] && !view.players[mySlot].folded && view.phase !== 'complete' && view.phase !== 'idle');
     fpHandState.target = handUp ? 1 : 0;
     if (handUp && fpHandState.fanCards.length === 2) {
+      var fanHiIds = [];
       for (var fci = 0; fci < 2; fci++) {
         var hc = view.me.hole[fci];
-        setCardFace(fpHandState.fanCards[fci], (hc && !hc.masked) ? hc : null);
+        if (hc && !hc.masked) fanHiIds.push(hc.id);
+        setCardFace(fpHandState.fanCards[fci], (hc && !hc.masked) ? hc : null, true); // v3.4: 扇面用 768x1152 高清贴图
       }
+      /* v3.4: 高清贴图只保留当前底牌两张 — 换手后释放上一手的 H 贴图, 防整场累积爆显存;
+       * 桌面牌走 'S' 缓存不受影响。 */
+      (fpHandState.hiIds || []).forEach(function (oid) {
+        if (fanHiIds.indexOf(oid) < 0 && texCache['H' + oid]) { texCache['H' + oid].dispose(); delete texCache['H' + oid]; }
+      });
+      fpHandState.hiIds = fanHiIds;
     }
 
     /* --- 牌面 --- */
@@ -2439,7 +2455,7 @@
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
     if ('toneMapping' in renderer && THREE.ACESFilmicToneMapping !== undefined) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping; // v3: 电影级色调映射
-      renderer.toneMappingExposure = 1.0;
+      renderer.toneMappingExposure = 0.97; // v3.4: 1.0->0.97 小幅收曝光, 画面更「实」, 暖色方向不变
     }
     if ('shadowMap' in renderer && renderer.shadowMap) {
       renderer.shadowMap.enabled = true;
@@ -2459,7 +2475,7 @@
         scene.environment = pmrem.fromScene(buildEnvScene(), 0.05).texture;
       } catch (e) { /* 环境图失败不阻塞: 退回纯光照 */ }
     }
-    scene.add(new THREE.AmbientLight(0xffe3c0, 0.32));
+    scene.add(new THREE.AmbientLight(0xffe3c0, 0.27)); // v3.4: 0.32->0.27, 环境光此前把暗部抬得发灰
     var dir = new THREE.DirectionalLight(0xffd9a8, 0.85); dir.position.set(6, 12, 4); scene.add(dir);
     dirLight = dir;
     try { // 主光阴影相机覆盖全场 (图尺寸按画质档, 见 applyQuality)
