@@ -9,7 +9,8 @@
  * - 牌桌: 墨绿台呢加白色分区线, 桌边回纹 (希腊钥匙纹) 木纹带, 底池/注额筹码改为整齐高塔码放。
  * - 技能特效: 发动时发动者手部/牌面有按技能类别着色的能量流光环 (fxAura); 特效仍只由 app 传入的
  *   「已按接收者过滤的视图/日志」驱动 (v1.3 信息纪律不变), 3D 层不自己推断隐藏信息。
- * - 性能: 程序化几何+Canvas 贴图, 无外部模型; 假阴影不开 shadowMap; pixelRatio 上限 1.75 带自适应降档。
+ * - 性能: 程序化几何+Canvas 贴图, 无外部模型; 假阴影不开 shadowMap; 画质阶梯自适应 (先砍辉光/阴影,
+ *   像素比最后才动且硬底 1.5, Retina 起步即原生 DPR 2.0, 带热身豁免与回升迟滞); 大面积纹理开各向异性过滤防斜视角发糊。
  * - 模型 v3 批次 (虚荣级工艺升级): ACES 电影级色调映射 + 程序环境图 (PMREM) 给金饰/西装/筹码
  *   真实反射感; 主光源单盏柔和阴影; 辉光后期 (官方 UnrealBloomPass 本地化, 只对高亮区生效);
  *   画质三档 (高/中/低) 按设备能力初判 + 帧率实测自动降档, 分别控制像素比/阴影/辉光;
@@ -42,26 +43,35 @@
   var fpHand = null;    // v1.13: 第一人称前景手 (挂在 camera 上, 只露手不露化身)
   var fpHandState = { lift: 0, target: 0, fanCards: [] }; // lift 0=收起 1=举牌, fanCards 为扇面两张牌的 mesh
   var chandLights = []; // 每桌吊灯点光源
-  var pixRatio = 1.75, frameAcc = 0, frameCnt = 0; // 自适应画质统计
-  /* v3 画质分档: high/mid/low — 初判按 DPR 与 CPU 核数, 运行中按实测帧率只降不升 (防抖动)。
-   * 分别控制: 像素比上限 / 主光阴影图尺寸 (0=关) / 辉光开关。贴图在生成时按档位定尺寸 (felt 等大件)。 */
+  var pixRatio = 2, frameAcc = 0, frameCnt = 0, goodWindows = 0, lastStepChange = -99; // 自适应画质统计
+  /* 画质阶梯 (v3.4, 取代 v3 的 high/mid/low 整档切换) —— v1.18 在 iPad 实测「糊」的根因修复:
+   * 旧整档机制有三个叠加缺陷: (a) 起始档按 CPU 核数判, iPad 常见的 4 核上报被判中档, 像素比上限开局就只有 1.35;
+   * (b) 帧时统计没有热身豁免, 首屏加载 11MB 模型的解析/贴图上传长帧直接毒化窗口均值, 没开始玩先自降;
+   * (c) 阈值 21ms 过敏 + 整档捆绑砍 (像素比跟辉光/阴影一起降) + 只降不升永久生效——最终常驻低档 1.0,
+   * 在 Retina 屏上等于半分辨率采样, 就是肉眼可见的糊。
+   * 新阶梯按「先砍便宜的」排序: 关辉光 → 阴影减半 → 关阴影 → 像素比 1.75 → 像素比 1.5 (硬底, 绝不再降)。
+   * 前四级像素比始终 = 设备原生 DPR (Retina 2.0); 采样/热身/回升规则见 animate 内注释。 */
   var dirLight = null, composer = null, bloomPass = null;
-  var QPARAMS = {
-    high: { pixCap: 1.75, shadow: 1024, bloom: true, tex: 1024 },
-    mid: { pixCap: 1.35, shadow: 512, bloom: true, tex: 1024 },
-    low: { pixCap: 1.0, shadow: 0, bloom: false, tex: 512 }
-  };
-  var Q = { tier: 'high', bloom: false };
-  function detectTier() {
+  var QSTEPS = [
+    { pixCap: 2.0, shadow: 1024, bloom: true },   // 0 全开 (Retina 起步档)
+    { pixCap: 2.0, shadow: 1024, bloom: false },  // 1 先关辉光: 后期是整屏成本, 与清晰度无关, 最该先砍
+    { pixCap: 2.0, shadow: 512, bloom: false },    // 2 阴影图减半
+    { pixCap: 2.0, shadow: 0, bloom: false },      // 3 关阴影
+    { pixCap: 1.75, shadow: 0, bloom: false },     // 4 像素比第一次让步
+    { pixCap: 1.5, shadow: 0, bloom: false }       // 5 像素比硬底 1.5, 阶梯到此为止
+  ];
+  var Q = { step: 0, tier: 'high', bloom: false };
+  function tierName(step) { return step <= 0 ? 'high' : (step <= 3 ? 'mid' : 'low'); } // debugState 等旧口径兼容名
+  function detectStep() {
     var dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    var cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
-    if (dpr >= 2 && cores >= 6) return 'high';
-    if (dpr >= 1.5 && cores >= 4) return 'mid';
-    if (cores >= 4) return 'mid';
-    return 'low';
+    if (dpr >= 2) return 0;  // Retina (iPad 全系) 直接全开起步, 不再按核数猜性能; 撑不住由阶梯先砍辉光/阴影
+    if (dpr >= 1.25) return 2;
+    return 3;                // DPR 1 设备像素比不绑定 (min(dpr,cap)=1), 只在阴影上留余量
   }
+  function resetQualityStats() { frameAcc = 0; frameCnt = 0; goodWindows = 0; }
   function applyQuality() {
-    var p = QPARAMS[Q.tier]; if (!p || !renderer) return;
+    var p = QSTEPS[Q.step]; if (!p || !renderer) return;
+    Q.tier = tierName(Q.step);
     pixRatio = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, p.pixCap);
     if (renderer.setPixelRatio) renderer.setPixelRatio(pixRatio);
     try {
@@ -74,7 +84,10 @@
       }
     } catch (e) { /* 桩环境无阴影对象: 忽略 */ }
     Q.bloom = !!(p.bloom && composer);
-    if (composer && composer.setSize) { try { composer.setSize(renderer.domElement.clientWidth || 800, renderer.domElement.clientHeight || 600); } catch (e) {} }
+    if (composer) { // v3.3: 合成器像素比必须跟渲染器同步, 否则辉光路径按旧比例采样再缩放 = 全屏发软
+      if (composer.setPixelRatio) { try { composer.setPixelRatio(pixRatio); } catch (e) {} }
+      if (composer.setSize) { try { composer.setSize(renderer.domElement.clientWidth || 800, renderer.domElement.clientHeight || 600); } catch (e) {} }
+    }
   }
   var SKIN = 0xf2c49b;
   var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a };
@@ -111,6 +124,20 @@
     return found;
   }
   function mkCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+  /* v3.3 清晰度: 各向异性过滤——台呢/地板/墙面这类大面积纹理在斜视角下被严重压缩,
+   * 默认 anisotropy=1 时 mipmap 取样直接糊成一片, 这是与像素比并列的第二大软源。
+   * 上限取设备真实能力 (桌面/iPad GPU 普遍 16), 桩环境无 capabilities 时回退 8 且不缓存。 */
+  var _maxAniso = 0;
+  function maxAniso() {
+    if (_maxAniso) return _maxAniso;
+    var m = 0;
+    try { if (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy) m = renderer.capabilities.getMaxAnisotropy() || 0; } catch (e) {}
+    if (!m) return 8;
+    _maxAniso = Math.max(1, Math.min(m, 16));
+    return _maxAniso;
+  }
+  function sharpTex(tex, cap) { if (tex) tex.anisotropy = Math.min(maxAniso(), cap || 16); return tex; }
 
   var _glowTex = null;
   function glowTexture() { // 径向渐变光晕/假阴影共用 (靠材质 color 染色)
@@ -170,7 +197,7 @@
     for (var k2 = 0; k2 <= 4; k2++) {
       g.beginPath(); g.moveTo(k2 * 256 + 3, 0); g.lineTo(k2 * 256 + 3, 1024); g.stroke();
     }
-    _marbleTex = new THREE.CanvasTexture(c);
+    _marbleTex = sharpTex(new THREE.CanvasTexture(c)); // 地板半径 30m 极斜视角: 各向异性是主药 (纹理密度本身偏低, 石纹为柔性图案可接受)
     return _marbleTex;
   }
 
@@ -197,14 +224,15 @@
     g.fillText('T A N P A I', 256, 348);
     g.fillStyle = '#f5d76e'; g.font = '34px serif';
     g.fillText('♠', 256, 150);
-    _medallionTex = new THREE.CanvasTexture(c);
+    _medallionTex = sharpTex(new THREE.CanvasTexture(c), 8);
     return _medallionTex;
   }
 
   var _carpetTex = null;
   function carpetTexture() { // 酒红地毯: 边框金线 + 菱形纹
     if (_carpetTex) return _carpetTex;
-    var c = mkCanvas(512, 512), g = c.getContext('2d');
+    var c = mkCanvas(1024, 1024), g = c.getContext('2d'); // v3.3: 画布 512->1024 (下方按 512 坐标系绘制, scale 放大), 旧 512 铺满半径 4.3m 圆毯密度太低
+    g.scale(2, 2);
     g.fillStyle = '#571e29'; g.fillRect(0, 0, 512, 512);
     var rg = g.createRadialGradient(256, 256, 40, 256, 256, 256);
     rg.addColorStop(0, 'rgba(255,120,120,0.10)'); rg.addColorStop(1, 'rgba(0,0,0,0.30)');
@@ -232,7 +260,7 @@
       g.fillStyle = rnd2() < 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.06)';
       g.fillRect(rnd2() * 512, rnd2() * 512, 1.5, 1.5);
     }
-    _carpetTex = new THREE.CanvasTexture(c);
+    _carpetTex = sharpTex(new THREE.CanvasTexture(c));
     return _carpetTex;
   }
 
@@ -260,14 +288,18 @@
     g.fillStyle = '#120709'; g.fillRect(0, 396, 2048, 116); // 墙裙
     g.fillStyle = 'rgba(216,164,65,0.7)'; g.fillRect(0, 392, 2048, 4);
     g.fillStyle = 'rgba(216,164,65,0.35)'; g.fillRect(0, 26, 2048, 3);
-    _wallTex = new THREE.CanvasTexture(c);
+    _wallTex = sharpTex(new THREE.CanvasTexture(c));
+    /* v3.3: 墙面圆柱周长约 170m, 单张 2048 贴图整圈只摊到约 12px/m 是墙面发糊的根源;
+     * 水平重复 8 次 (分板图案在 256px 边界无缝衔接) 后约 96px/m, 单块墙板约 2.7m 宽, 比例也更真实 */
+    if (THREE.RepeatWrapping !== undefined) { _wallTex.wrapS = THREE.RepeatWrapping; if (_wallTex.repeat) _wallTex.repeat.set(8, 1); }
     return _wallTex;
   }
 
   var _feltTex = null;
   function feltTexture() { // v1.13 墨绿台呢: 深绿径向 + 细噪点 + 白色分区线 (下注圈/公共牌区框/座位刻度) + 淡金菱纹圈
     if (_feltTex) return _feltTex;
-    var c = mkCanvas(1024, 1024), g = c.getContext('2d');
+    var c = mkCanvas(2048, 2048), g = c.getContext('2d'); // v3.3: 画布 1024->2048 (下方按 1024 坐标系绘制, scale 放大), 台呢是画面主体, 密度翻倍
+    g.scale(2, 2);
     var rg = g.createRadialGradient(512, 512, 60, 512, 512, 512);
     rg.addColorStop(0, '#2a7050'); rg.addColorStop(0.62, '#1d563c'); rg.addColorStop(1, '#0f3520');
     g.fillStyle = rg; g.fillRect(0, 0, 1024, 1024);
@@ -322,7 +354,7 @@
     g.fillStyle = 'rgba(245,215,110,0.13)'; // 中央淡金印花 (多被公共牌遮住, 只作氛围)
     g.font = 'bold 92px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('摊牌', 512, 518);
-    _feltTex = new THREE.CanvasTexture(c);
+    _feltTex = sharpTex(new THREE.CanvasTexture(c)); // 桌面全程斜视角: 各向异性开满, 分区线/菱纹不再被 mipmap 抹糊
     return _feltTex;
   }
 
@@ -364,7 +396,7 @@
     g.fillRect(0, 180, 1024, 5);
     g.fillStyle = 'rgba(201,162,39,0.55)'; g.fillRect(0, 8, 1024, 5);
     g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, 236, 1024, 20);
-    var tex = new THREE.CanvasTexture(c);
+    var tex = sharpTex(new THREE.CanvasTexture(c));
     if (tex.wrapS !== undefined && THREE.RepeatWrapping !== undefined) { tex.wrapS = THREE.RepeatWrapping; if (tex.repeat && tex.repeat.set) tex.repeat.set(2, 1); }
     _woodTex = tex;
     return _woodTex;
@@ -530,7 +562,7 @@
     g.strokeStyle = 'rgba(140,130,110,0.8)'; g.lineWidth = 3; roundRectPath(g, 3, 3, 250, 378, 23); g.stroke();
     g.strokeStyle = 'rgba(201,162,39,0.45)'; g.lineWidth = 1.4; roundRectPath(g, 9, 9, 238, 366, 19); g.stroke();
     var tex = new THREE.CanvasTexture(c);
-    tex.anisotropy = 4;
+    tex.anisotropy = Math.min(maxAniso(), 8); // v3.3: 桌面上的牌是斜视角, 4->设备上限(封顶 8)
     texCache[key] = tex;
     return tex;
   }
@@ -1190,7 +1222,8 @@
     loadScriptTag('js/gltf-loader.js').then(function () {
       return loadScriptTag('js/models-data.js');
     }).then(function () {
-      // v1.18 部署拆分: 模型数据因单包推送体积限制拆为 6 包 (models-data.js + -b..-f), 顺序加载合并进同一 MODELS_DATA
+      // 【部署线专用补丁, 源码无此段 — 后续同步识别点】v1.18 起部署侧模型数据因单包推送体积限制拆为 6 包
+      // (models-data.js + -b..-f), 此处顺序加载合并进同一 MODELS_DATA; 源码为单文件版, 以源码新版合并时必须保留本段。
       var parts = ['js/models-data-b.js', 'js/models-data-c.js', 'js/models-data-d.js', 'js/models-data-e.js', 'js/models-data-f.js'];
       return parts.reduce(function (p, src) { return p.then(function () { return loadScriptTag(src); }); }, Promise.resolve());
     }).then(function () {
@@ -1201,6 +1234,18 @@
       keys.forEach(function (key) {
         try {
           loader.parse(b64ToArrayBuffer(window.MODELS_DATA[key]), '', function (gltf) {
+            /* v3.3: GLB 贴图默认 anisotropy=1, 衣服裙摆等斜面会糊; 首次渲染前统一开到 min(设备上限, 8)。
+             * 人物多为近正面观看, 8 已够; 远处对手发糊的主因是像素比而非这张 1024 diffuse (见画质档口径)。 */
+            try {
+              gltf.scene.traverse(function (o) {
+                if (!o.material) return;
+                (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (mm) {
+                  ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach(function (k) {
+                    if (mm[k]) mm[k].anisotropy = Math.min(maxAniso(), 8);
+                  });
+                });
+              });
+            } catch (e) {}
             modelTemplates[key] = gltf.scene;
             if (++done === keys.length) onModelsReady();
           }, function () { if (++done === keys.length) onModelsReady(); });
@@ -1211,6 +1256,7 @@
   }
   function onModelsReady() {
     modelsState = Object.keys(modelTemplates).length ? 'ready' : 'failed';
+    resetQualityStats(); // 加载期长帧不许带进游玩期统计 (阶梯热身豁免的另一半)
     if (modelsState !== 'ready') return;
     Object.keys(tables).forEach(function (id) {
       var tb = tables[id];
@@ -2244,27 +2290,37 @@
    * 这是第一人称「不渲染本人化身」口径的唯一例外: 只露手, 不露身体/脸/名牌。 */
   function buildFpHand() {
     fpHand = new THREE.Group();
-    fpHand.position.set(-0.26, -0.22, -0.74); // 举稳位: 手在画面左下托牌扇 (避开正中注额筹码塔的遮挡, 与 HUD 大牌上下错开); v3.1 上移 0.05: 原 -0.27 时手掌整团落在画布下沿之外, 只剩指尖露头 (截图实证)
+    // v3.2 构图 (用户实测反馈「牌太大, 看不见其他人」+ 参考视频构图): 整组等比缩放 0.82 + 挂点移至左下角 +
+    // 整组基线倾角 rotation.z=-0.20 — 手自左下角握住牌扇左下, 牌面向右上方扇开, 画面中央与右侧留给对面玩家与桌面;
+    // 扇牌高由约 51% 画布高降至约 1/3 (截图实测标定: 0.66 时仅 27%, 故提到 0.82),
+    // 对面三名对手头部/名牌与荷官完整露出, 桌面中部公共牌区不被遮;
+    // 挂点高度另有桌沿遮挡标定: 左下区域桌沿离镜头近, 挂太低时牌底与手指会沉到桌沿之后被挡 (截图实证),
+    // 故举稳位须让抓握区 (牌底+指尖) 越过桌沿线 — 当前 (-0.52, -0.29) 即按此标定, 再低就会被桌沿吃掉;
+    // 两牌扇角/手指/抓握的组内相对关系一律不动 (v3.1 成果), 只动整组位姿; 角标靠原 256×384 贴图分辨率保证缩小后仍可读。
+    fpHand.scale.setScalar(0.82);
+    fpHand.position.set(-0.52, -0.29, -0.74); // 举稳位 (与 animate 稳态常量同步); 手掌自画布左下升起, 袖口可部分出画
     fpHand.rotation.x = 0.12;
+    fpHand.rotation.z = -0.20; // 扇开方向基线: 牌面整体向右上方倾 (animate 每帧在此基线上叠手持晃动)
     fpHand.visible = false;
     // 手部在镜头前处于主光背侧, 纯标准材质会糊进暗部: 加自发光暖色让手型读得出 (风格化补光)
     // v3.1 手重做 (用户反馈「看不出来是手」): 原版四根短粗圆柱+球头在牌底边读作一排苍白疙瘩;
     // 改三节指段逐节前扣 + 指缝拉开 + 指身收细拉长 + 指甲高光面, 肤色比角色 SKIN 略深一档 (小尺寸下才读得出是皮肤)。
     // 验收口径: 一眼认出「一只手捏着两张扇形牌」; 指尖/拇指只落在牌面下缘条带, 不遮任何角标 (见下方坐标注)。
-    var skinMat = new THREE.MeshStandardMaterial({ color: 0xe79c6d, roughness: 0.5, emissive: 0x4a2c14, emissiveIntensity: 0.4, envMapIntensity: 0.35 }); // envMapIntensity 必设: 原生材质默认 1.0 会被环境图冲成白色 (截图实证)
-    var nailMat = new THREE.MeshStandardMaterial({ color: 0xf8e9d2, roughness: 0.22, emissive: 0x2a1c10, emissiveIntensity: 0.25, envMapIntensity: 0.55 });
+    var skinMat = new THREE.MeshStandardMaterial({ color: 0xda8f5c, roughness: 0.5, emissive: 0x4a2c14, emissiveIntensity: 0.22, envMapIntensity: 0.2 }); // envMapIntensity 必设: 原生材质默认 1.0 会被环境图冲成白色 (截图实证); v3.1 第三轮: 再压自发光/环境反射并加深底色 — 前两轮指尖在近距离强光下冲成近白色 (裁图实证)
+    var nailMat = new THREE.MeshStandardMaterial({ color: 0xf0dcbc, roughness: 0.28, emissive: 0x2a1c10, emissiveIntensity: 0.2, envMapIntensity: 0.4 });
     // 袖口: 深色西装袖 + 金色袖扣带
     var sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.15, 0.27),
       stdMat('fpSleeve', { color: 0x232028, roughness: 0.7 }));
-    sleeve.position.set(-0.01, -0.265, 0.035); sleeve.rotation.x = 0.5; fpHand.add(sleeve);
+    sleeve.position.set(-0.01, -0.215, 0.035); sleeve.rotation.x = 0.5; fpHand.add(sleeve);
     var cuff = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.045, 0.06),
       stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
-    cuff.position.set(-0.01, -0.208, 0.012); cuff.rotation.x = 0.5; fpHand.add(cuff);
+    cuff.position.set(-0.01, -0.158, 0.012); cuff.rotation.x = 0.5; fpHand.add(cuff);
     // 手掌: 压扁的球体托在牌扇下缘之后, 拇指根鱼际另加一团 (掌形读得出起伏)
+    // v3.1 第三轮: 手部整体在组内上移 0.05 — 前两轮手掌整团落在画布下沿外, 画面里只剩指尖 (裁图实证)
     var palm = new THREE.Mesh(new THREE.SphereGeometry(0.10, 14, 10), skinMat);
-    palm.scale.set(1.55, 0.82, 1.12); palm.position.set(-0.005, -0.130, -0.005); fpHand.add(palm);
+    palm.scale.set(1.55, 0.82, 1.12); palm.position.set(-0.005, -0.080, -0.005); fpHand.add(palm);
     var thenar = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), skinMat);
-    thenar.scale.set(0.75, 1.05, 0.75); thenar.position.set(0.105, -0.105, 0.02); fpHand.add(thenar);
+    thenar.scale.set(0.75, 1.05, 0.75); thenar.position.set(0.105, -0.055, 0.02); fpHand.add(thenar);
     // 三节手指: 指根自手掌上缘升起 (在牌面之后), 前两节前扣越过下缘 (0.35→1.20), 末节反扣回平 (-0.15) 贴上牌面下部:
     // 指腹在牌面上露出约 0.04 长一段 (第一版指尖只露 0.02, 截图里读不出是手 — 本版加长贴面段并上抬手掌加量感)。
     // 角标禁区 (手空间): 左牌右下角标墨迹 x∈[0.035,0.085]、y∈[0,0.06]; 右牌右下角标 x≥0.20; 左上/右上主角标在牌顶。
@@ -2286,8 +2342,8 @@
       j2.add(fingerSeg(rBase * 0.72, rBase * 0.6, L3));
       var tip = new THREE.Mesh(new THREE.SphereGeometry(rBase * 0.68, 10, 8), skinMat);
       tip.position.y = L3; tip.scale.y = 1.25; j2.add(tip);
-      var nail = new THREE.Mesh(new THREE.BoxGeometry(rBase * 1.05, L3 * 0.52, 0.004), nailMat);
-      nail.position.set(0, L3 * 0.66, rBase * 0.66); nail.rotation.x = -0.18; j2.add(nail); // 指甲盖: 指尖前方小高光面
+      var nail = new THREE.Mesh(new THREE.SphereGeometry(rBase * 0.62, 8, 6), nailMat);
+      nail.scale.set(0.85, 1.25, 0.38); nail.position.set(0, L3 * 0.68, rBase * 0.60); j2.add(nail); // 指甲盖: 指尖前方扁椭球高光面 (v3.1 第四轮: 方盒读成白色贴片, 改椭球+暖色)
       if (withRing) { // 无名指金戒指 (套在第一节指段上, 与高进腕表呼应)
         var ringM = new THREE.Mesh(new THREE.TorusGeometry(rBase + 0.0025, 0.0055, 8, 18),
           stdMat('gold', { color: GOLD, roughness: 0.25, metalness: 0.9, envMapIntensity: 1.1 }));
@@ -2298,21 +2354,21 @@
     }
     // 左手 (拇指在 +x 侧): 自左至右 小指/无名指/中指/食指, 指根沿牌扇下缘展开、间距拉开见指缝
     var FINGERS = [
-      { x: -0.155, s: 0.86, r: 0.0155, rz: -0.10 },
-      { x: -0.075, s: 1.00, r: 0.0170, rz: -0.03, ring: true },
-      { x: -0.005, s: 1.08, r: 0.0175, rz: 0.03 },
-      { x: 0.115, s: 0.94, r: 0.0165, rz: 0.05 }
+      { x: -0.155, s: 0.86, r: 0.0170, rz: -0.10 },
+      { x: -0.075, s: 1.00, r: 0.0185, rz: -0.03, ring: true },
+      { x: -0.005, s: 1.08, r: 0.0190, rz: 0.03 },
+      { x: 0.115, s: 0.94, r: 0.0180, rz: 0.05 }
     ];
     FINGERS.forEach(function (fc) {
       var f = buildFinger(fc.s, fc.r, !!fc.ring);
-      f.position.set(fc.x, -0.100, 0.004);
+      f.position.set(fc.x, -0.050, 0.004);
       f.rotation.z = fc.rz;
       fpHand.add(f);
     });
     // 拇指: 三节粗指链, 自右下鱼际斜向左上 (绕 z 倾 0.60) 压上右牌左下区, 指尖落点约 (0.103, 0.012):
     // 在左牌右下角标墨迹 (x≤0.085) 与右牌右下角标 (x≥0.20) 之间的空白带, 不遮任何角标
     var thumb = new THREE.Group();
-    thumb.position.set(0.205, -0.135, 0.058);
+    thumb.position.set(0.205, -0.085, 0.058);
     thumb.rotation.set(-0.10, 0, 0.60);
     thumb.add(fingerSeg(0.019, 0.017, 0.078));
     var tk = new THREE.Mesh(new THREE.SphereGeometry(0.0175, 10, 8), skinMat); thumb.add(tk);
@@ -2322,8 +2378,8 @@
     tj2.add(fingerSeg(0.014, 0.0115, 0.046));
     var ttip = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 10, 8), skinMat);
     ttip.position.y = 0.046; ttip.scale.y = 1.3; tj2.add(ttip);
-    var tnail = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.030, 0.004), nailMat);
-    tnail.position.set(0, 0.030, 0.0125); tnail.rotation.x = -0.18; tj2.add(tnail);
+    var tnail = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 8, 6), nailMat);
+    tnail.scale.set(0.85, 1.3, 0.38); tnail.position.set(0, 0.030, 0.0120); tj2.add(tnail);
     fpHand.add(thumb);
     // 扇形双牌: fanGroup (绕视线轴扇开) -> tiltGroup (牌面朝镜头) -> 现有牌面 mesh
     // v3.1 扇角 0.17→0.30、横移 ±0.045→±0.075 (用户实测缺陷): 旧扇面里右牌左上角标整块藏在左牌之后读不到;
@@ -2364,15 +2420,22 @@
     loadScriptTag('js/postfx.js').then(function () {
       if (!THREE.EffectComposer || !THREE.RenderPass || !THREE.UnrealBloomPass || !renderer) return;
       composer = new THREE.EffectComposer(renderer);
+      /* v3.3: 经 composer 渲染走的是离屏目标, 默认无 MSAA——等于高/中档反而丢了 WebGLRenderer 的
+       * antialias, 边缘发毛会被看成「糊」。给两个合成目标开 4x MSAA (WebGL2; 不支持时只是多一个未用属性, 无害)。 */
+      try {
+        [composer.renderTarget1, composer.renderTarget2].forEach(function (t) {
+          if (t) { t.samples = 4; if (t.dispose) t.dispose(); }
+        });
+      } catch (e) {}
       composer.addPass(new THREE.RenderPass(scene, camera));
-      bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(640, 480), 0.5, 0.55, 1.0); // 阈值 1.0: 只让真 HDR 高光 (灯具 emissive/金字/流光) 辉光, 不许漫反射面发白
+      bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(640, 480), 0.5, 0.4, 1.0); // 阈值 1.0: 只让真 HDR 高光 (灯具 emissive/金字/流光) 辉光, 不许漫反射面发白; 半径 0.55->0.4 收紧光晕扩散, 不糊边缘
       composer.addPass(bloomPass);
       applyQuality();
     }).catch(function () { composer = null; });
   }
   function init(canvas, tableCfgs, opts) {
     onTablePick = (opts && opts.onTablePick) || function () {};
-    Q.tier = detectTier();
+    Q.step = detectStep(); Q.tier = tierName(Q.step);
     renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
     if ('toneMapping' in renderer && THREE.ACESFilmicToneMapping !== undefined) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping; // v3: 电影级色调映射
@@ -2509,17 +2572,32 @@
   function animate() {
     requestAnimationFrame(animate);
     var dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
-    /* v3 自适应画质: 每 90 帧统计平均帧时, 持续 >21ms 则降一档 (high->mid->low, 只降不升防抖动);
-     * 软件渲染的测试环境帧时不代表真实设备, 降档只影响本会话渲染参数, 不改任何逻辑状态 */
+    /* 自适应画质阶梯 (v3.4): 每 90 帧一个采样窗口, 规则三条——
+     * 热身豁免: 开局 20 秒内、或 11MB 模型仍在加载 (modelsState==='loading') 时不采样并清空统计。
+     *   v1.18 的旧机制没有豁免: 加载期解析/上传贴图的长帧把窗口均值毒化, 没开局就自降且永不恢复。
+     * 降级: 窗口平均帧时 >27ms (约 37fps) 且距上次变更 >6 秒, 才沿阶梯降一级——先砍辉光/阴影,
+     *   像素比排最后两级、硬底 1.5 (见 QSTEPS)。冷却 6 秒防加载余波或单次卡顿连环降级。
+     * 回升: 平均帧时 <18ms (60Hz 屏约等于满帧) 连满 6 个窗口 (约 540 帧) 且过了冷却, 回升一级;
+     *   升/降门槛不对称 + 长连满要求 = 迟滞, 不会在边界反复横跳。软件渲染测试环境的帧时不代表真机,
+     *   阶梯只改本会话渲染参数, 不动任何逻辑状态。 */
     if (renderer.setPixelRatio && dt > 0) {
-      frameAcc += dt; frameCnt++;
-      if (frameCnt >= 90) {
-        var avg = frameAcc / frameCnt;
-        frameAcc = 0; frameCnt = 0;
-        if (avg > 0.021) {
-          if (Q.tier === 'high') { Q.tier = 'mid'; applyQuality(); resize(); }
-          else if (Q.tier === 'mid') { Q.tier = 'low'; applyQuality(); resize(); }
-          else if (pixRatio > 1.01) { pixRatio = Math.max(1, pixRatio - 0.25); renderer.setPixelRatio(pixRatio); resize(); }
+      if (t < 20 || modelsState === 'loading') {
+        frameAcc = 0; frameCnt = 0; goodWindows = 0;
+      } else {
+        frameAcc += dt; frameCnt++;
+        if (frameCnt >= 90) {
+          var avg = frameAcc / frameCnt;
+          frameAcc = 0; frameCnt = 0;
+          var cooled = (t - lastStepChange) > 6;
+          if (avg > 0.027) {
+            goodWindows = 0;
+            if (cooled && Q.step < QSTEPS.length - 1) { Q.step++; lastStepChange = t; applyQuality(); resize(); }
+          } else if (avg < 0.018) {
+            if (cooled && Q.step > 0) {
+              goodWindows++;
+              if (goodWindows >= 6) { Q.step--; lastStepChange = t; goodWindows = 0; applyQuality(); resize(); }
+            }
+          } else goodWindows = 0;
         }
       }
     }
@@ -2678,10 +2756,10 @@
       fpHand.visible = fpHandState.lift > 0.02;
       if (fpHand.visible) {
         var L = fpHandState.lift;
-        fpHand.position.y = -0.22 - (1 - L) * 0.5;
-        fpHand.position.x = -0.26 + Math.sin(t * 0.6) * 0.004 * L;
+        fpHand.position.y = -0.29 - (1 - L) * 0.5; // v3.2: 与 buildFpHand 举稳位同步 (左下构图, 含桌沿遮挡标定)
+        fpHand.position.x = -0.52 + Math.sin(t * 0.6) * 0.004 * L;
         fpHand.rotation.x = 0.12 + (1 - L) * 0.55;
-        fpHand.rotation.z = Math.sin(t * 0.9) * 0.012 * L;
+        fpHand.rotation.z = -0.20 + Math.sin(t * 0.9) * 0.012 * L; // v3.2: -0.20 为向右上扇开的基线倾角, 晃动叠加其上
       }
     }
     // 飞行牌动画 (发牌/技能): 缓动 + 弧线 + 光晕拖尾
@@ -2726,6 +2804,7 @@
   }
   function setTableView(tableId, seatIdx) {
     var tb = tables[tableId]; if (!tb) return;
+    resetQualityStats(); // 场景切换后帧时分布完全不同, 阶梯统计重新采样, 不拿大厅的账算牌桌
     mode = 'table'; focusTable = tableId; focusSeat = seatIdx || 0;
     tb.rt.mySlot = -1; // 让 syncTable 按视图里的实际座位重新对镜头
     joyVec.x = 0; joyVec.y = 0;
@@ -2776,14 +2855,17 @@
       modelsState: modelsState, modelTemplates: Object.keys(modelTemplates).length,
       figKinds: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.gltf ? 'glb' : 'proc'; }) : [],
       // v3 画质观测项: 当前档位 / 辉光是否接管 / 环境图与阴影是否启用 (截图与分档验证用)
-      quality: Q.tier, bloom: !!(composer && Q.bloom),
+      quality: Q.tier, qstep: Q.step, pixRatio: pixRatio, bloom: !!(composer && Q.bloom),
       envMap: !!(scene && scene.environment),
       shadows: !!(dirLight && dirLight.castShadow)
     };
   }
-  function setQuality(tier) { // v3: 手动设档 (设置页/验证用); 非法档位忽略
-    if (!QPARAMS[tier]) return;
-    Q.tier = tier;
+  function setQuality(tier) { // 手动设档 (设置页/验证用); 阶梯口径映射: high->0 / mid->2 / low->5, 非法档位忽略
+    var map = { high: 0, mid: 2, low: 5 };
+    if (!(tier in map)) return;
+    Q.step = map[tier];
+    lastStepChange = -99; // 手动设档不受自动阶梯的冷却约束
+    resetQualityStats();
     applyQuality();
     resize();
   }
