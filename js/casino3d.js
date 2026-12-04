@@ -31,6 +31,9 @@
   var glowPool = [];    // 飞行拖尾光晕精灵池 (复用, 不每帧新建)
   var crowdFigs = [];   // v1.13: 红绳后的围观者 (氛围, 待机微动)
   var auras = [];       // v1.13: 技能能量流光 {group, ttl, max, rings, sprites, spin}
+  var colliders = [];   // 大厅碰撞圆 {x, z, r}: 牌桌 (含椅子/荷官位) 与棕榈, 阻止第一人称穿桌
+  var modelTemplates = {}; // Blender GLB 模板: key (角色 id / dealer_<发型>) -> THREE.Object3D
+  var modelsState = 'idle'; // idle | loading | ready | failed (失败自动回退程序化人物)
   var fpHand = null;    // v1.13: 第一人称前景手 (挂在 camera 上, 只露手不露化身)
   var fpHandState = { lift: 0, target: 0, fanCards: [] }; // lift 0=收起 1=举牌, fanCards 为扇面两张牌的 mesh
   var chandLights = []; // 每桌吊灯点光源
@@ -47,6 +50,25 @@
     return matCache[key];
   }
   function hexCss(n) { return '#' + ('000000' + (n >>> 0).toString(16)).slice(-6); }
+
+  /* ---------------- 大厅碰撞 (防穿模): 圆形碰撞体推出 ---------------- */
+  function addCollider(x, z, r) { colliders.push({ x: x, z: z, r: r }); }
+  function pushOutOfColliders(p) {
+    for (var i = 0; i < colliders.length; i++) {
+      var c = colliders[i], dx = p.x - c.x, dz = p.z - c.z;
+      var d2 = dx * dx + dz * dz;
+      if (d2 < c.r * c.r) {
+        var d = Math.sqrt(d2);
+        if (d < 1e-5) { p.x = c.x + c.r; p.z = c.z; }
+        else { p.x = c.x + dx / d * c.r; p.z = c.z + dz / d * c.r; }
+      }
+    }
+  }
+  function findNode(root, name) {
+    var found = null;
+    root.traverse(function (o) { if (!found && o.name === name) found = o; });
+    return found;
+  }
   function mkCanvas(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 
   var _glowTex = null;
@@ -715,7 +737,8 @@
     var sh = shadowDisc(0.5, 0.5); sh.position.y = 0.012; grp.add(sh);
     var label = makeLabel('荷官 ' + cfg.name, null, 1.7, 0.43);
     label.position.y = 1.98; grp.add(label); // 保持 v1.2 规格: 抬高缩小, 与玩家名牌错开
-    return { group: grp, armL: arm(-1), armR: arm(1), boost: 0, swayPhase: Math.random() * 6 };
+    // armBase/armSwing: 程序化手臂几何是下垂建模, 靠 pivot 预旋转 -0.7 前伸; GLB 荷官手臂已按姿态建模, 基准为 0 且摆幅打折 (防摆臂扫进桌圈)
+    return { group: grp, armL: arm(-1), armR: arm(1), boost: 0, swayPhase: Math.random() * 6, armBase: -0.7, armSwing: 1 };
   }
 
   var ROLE_OUTFIT = {
@@ -895,6 +918,104 @@
     var sh = shadowDisc(0.48, 0.45); sh.position.y = 0.015; grp.add(sh);
     grp.userData.torso = torso;
     return grp;
+  }
+
+  /* ---------------- Blender 模型管线: GLB 以 base64 文本打包 (js/models-data.js) 部署,
+   * 运行时动态注入 GLTFLoader (three r128 官方 examples 版, js/gltf-loader.js) 解码加载。
+   * 加载完成前/失败时一律用程序化人物, 模型就绪后荷官即时换装、对局化身在下次重建时切换。 */
+  function loadScriptTag(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = function () { res(); };
+      s.onerror = function () { rej(new Error('load ' + src)); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+  }
+  function b64ToArrayBuffer(b64) {
+    var bin = atob(b64), len = bin.length, bytes = new Uint8Array(len);
+    for (var i = 0; i < len; i += 8192) { // 分块写入避免大字符串逐字开销 (逻辑等价, 仅节奏)
+      var end = Math.min(len, i + 8192);
+      for (var j = i; j < end; j++) bytes[j] = bin.charCodeAt(j);
+    }
+    return bytes.buffer;
+  }
+  function initModels() {
+    if (modelsState !== 'idle') return;
+    if (typeof document === 'undefined' || !document.head || !document.createElement) return; // 桩环境跳过
+    modelsState = 'loading';
+    loadScriptTag('js/gltf-loader.js').then(function () {
+      return loadScriptTag('js/models-data.js');
+    }).then(function () {
+      if (!window.MODELS_DATA || !THREE.GLTFLoader) throw new Error('models data missing');
+      var loader = new THREE.GLTFLoader();
+      var keys = Object.keys(window.MODELS_DATA);
+      var done = 0;
+      keys.forEach(function (key) {
+        try {
+          loader.parse(b64ToArrayBuffer(window.MODELS_DATA[key]), '', function (gltf) {
+            modelTemplates[key] = gltf.scene;
+            if (++done === keys.length) onModelsReady();
+          }, function () { if (++done === keys.length) onModelsReady(); });
+        } catch (e) { if (++done === keys.length) onModelsReady(); }
+      });
+      if (!keys.length) onModelsReady();
+    }).catch(function () { modelsState = 'failed'; });
+  }
+  function onModelsReady() {
+    modelsState = Object.keys(modelTemplates).length ? 'ready' : 'failed';
+    if (modelsState !== 'ready') return;
+    Object.keys(tables).forEach(function (id) {
+      var tb = tables[id];
+      upgradeDealer(tb);
+      tb.rt.figKey = ''; // 令 syncTable 下次同步时以 GLB 版重建化身
+    });
+  }
+  function upgradeDealer(tb) {
+    var nd = makeDealerAuto(tb.cfg.dealer);
+    if (!nd || nd === tb.dealer) return;
+    nd.group.position.copy(tb.dealer.group.position);
+    tb.group.remove(tb.dealer.group);
+    tb.group.add(nd.group);
+    tb.dealer = nd;
+  }
+  /* GLB 化身接线: 与程序化人物完全相同的 userData 协议 (faceCap/headFeatures/torso/bubble),
+   * 表情系统 (setFigEmote) 因此零改动可用; faceCap 必须换上每化身独立的新材质 (clone 共享材质会串话) */
+  function prepGLBFigure(fig) {
+    fig.userData.gltf = true; // 供 debugState 区分 GLB/程序化化身
+    var cap = findNode(fig, 'FaceCap');
+    if (cap) {
+      cap.material = new THREE.MeshBasicMaterial({ map: faceTexture('shuangxiao'), transparent: true, depthWrite: false });
+      cap.visible = false;
+      fig.userData.faceCap = cap;
+    }
+    var features = findNode(fig, 'FaceFeatures');
+    fig.userData.headFeatures = features ? features.children.slice() : [];
+    var torso = findNode(fig, 'Torso');
+    if (torso) fig.userData.torso = torso;
+    fig.userData.leanScale = 0.4; // GLB 手臂更前伸, 前倾幅度打折以保手/桌圈间隙 (干涉核算值)
+    var bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture('shuangxiao'), transparent: true, depthWrite: false }));
+    bubble.scale.set(1.05, 1.05, 1); bubble.position.y = 2.2; bubble.visible = false;
+    fig.add(bubble);
+    fig.userData.bubble = bubble;
+    return fig;
+  }
+  function makeFigureAuto(role) {
+    var tpl = modelTemplates[role];
+    if (tpl) return prepGLBFigure(tpl.clone(true));
+    return makeFigure(role);
+  }
+  function makeDealerAuto(cfg) {
+    var tpl = modelTemplates['dealer_' + (cfg.hairStyle || 0)];
+    if (!tpl) return null;
+    var grp = tpl.clone(true);
+    var label = makeLabel('荷官 ' + cfg.name, null, 1.7, 0.43);
+    label.position.y = 1.98; grp.add(label);
+    var sh = shadowDisc(0.5, 0.5); sh.position.y = 0.012; grp.add(sh);
+    return {
+      group: grp, armL: findNode(grp, 'ArmPivot.L'), armR: findNode(grp, 'ArmPivot.R'),
+      boost: 0, swayPhase: Math.random() * 6, armBase: 0, armSwing: 0.55
+    };
   }
 
   function makeChair() { // 升级椅: 坐垫 + 靠背 + 描金边 (group 原点在地面, +Z 朝桌心)
@@ -1147,6 +1268,7 @@
     }
     /* --- 棕榈 (四角点缀): 陶土盆 + 弯干 + 羽状叶冠 --- */
     [[-14.5, 5.5], [14.5, 5.5], [-13.8, -14.8], [15.5, -13.5]].forEach(function (pp, pi) {
+      addCollider(pp[0], pp[1], 0.62); // 棕榈陶盆碰撞
       var palm = new THREE.Group(); palm.position.set(pp[0], 0, pp[1]);
       var pot = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.55, 10),
         stdMat('palmPot', { color: 0x6e4526, roughness: 0.8 }));
@@ -1254,6 +1376,8 @@
         shakeT: 0, highlights: [], pulses: [], turnRing: null
       }
     };
+    // 碰撞: 半径覆盖台面+椅子 (R+0.75 椅位 + 椅深) 与荷官裙摆, 第一人称不得穿入
+    addCollider(pos.x, pos.z, R + 1.02);
   }
 
   /* ---------------- 对局布局坐标 (世界坐标) ---------------- */
@@ -1320,7 +1444,7 @@
       rt.figs = [];
       view.players.forEach(function (p, slot) {
         if (p.id === myId) return; // 自己第一人称, 不在桌上放自己的化身
-        var fig = makeFigure(p.role);
+        var fig = makeFigureAuto(p.role); // GLB 模板就绪用 Blender 模型, 否则程序化人物
         var sp = tb.seats[slot % n];
         fig.position.copy(sp);
         fig.scale.setScalar(1.07); // v1.13: 人物整体放大, 对面坐着更有压迫感
@@ -1728,6 +1852,7 @@
           var p = hits[j].point;
           avatar.userData.target = new THREE.Vector3(
             Math.max(-14, Math.min(14, p.x)), 0, Math.max(-10, Math.min(13, p.z)));
+          pushOutOfColliders(avatar.userData.target); // 点选目标先推出碰撞体, 自动行走才能正常抵达停下
           return;
         }
       }
@@ -1759,6 +1884,7 @@
     resize();
     window.addEventListener('resize', resize);
     animate();
+    initModels(); // Blender 模型异步加载 (就绪后自动换装, 失败保持程序化人物)
   }
   function resize() {
     if (!renderer) return;
@@ -1815,6 +1941,7 @@
         avatar.position.lerp(new THREE.Vector3(tg.x, 0, tg.z), 0.06);
         if (avatar.position.distanceTo(tg) < 0.2) avatar.userData.target = null;
       }
+      pushOutOfColliders(avatar.position); // 家具碰撞: 不得穿入牌桌/棕榈 (穿模修复)
       avatar.position.x = Math.max(-14, Math.min(14, avatar.position.x));
       avatar.position.z = Math.max(-10, Math.min(13, avatar.position.z));
       // 第一人称镜头: 眼睛在化身逻辑位置上方 1.6, 按 yaw/pitch 环视
@@ -1833,9 +1960,10 @@
     Object.keys(tables).forEach(function (id, ti) {
       var tb = tables[id], d = tb.dealer, rt = tb.rt;
       d.boost = Math.max(0, d.boost - dt * 1.4);
-      var swing = Math.sin(t * (2 + d.boost * 7)) * (0.18 + d.boost * 0.5);
-      d.armR.rotation.x = -0.7 + swing;
-      d.armL.rotation.x = -0.7 - swing * 0.7;
+      var swing = Math.sin(t * (2 + d.boost * 7)) * (0.18 + d.boost * 0.5) * (d.armSwing !== undefined ? d.armSwing : 1);
+      var armBase = d.armBase !== undefined ? d.armBase : -0.7;
+      if (d.armR) d.armR.rotation.x = armBase + swing;
+      if (d.armL) d.armL.rotation.x = armBase - swing * 0.7;
       d.group.rotation.y = Math.sin(t * 0.6 + ti * 2.1) * 0.05; // 荷官待机轻摆
       d.group.position.y = Math.sin(t * 1.4 + ti * 1.3) * 0.008; // 呼吸浮动
       // 牌堆抖动(洗牌特效)
@@ -1866,11 +1994,11 @@
           var fig = rt.figs[fi], ud = fig.userData;
           if (!ud.basePos) continue;
           fig.position.y = Math.sin(t * 1.7 + ud.phase) * 0.02;
-          var leanWant = (mode === 'table' && ud.slot === rt.actorSlot) ? 0.1 : 0;
+          var leanWant = (mode === 'table' && ud.slot === rt.actorSlot) ? 0.1 * (ud.leanScale || 1) : 0;
           ud.curLean += (leanWant - ud.curLean) * Math.min(1, dt * 7);
           fig.position.x = ud.basePos.x + ud.leanDir.x * ud.curLean;
           fig.position.z = ud.basePos.z + ud.leanDir.z * ud.curLean;
-          if (ud.torso) ud.torso.rotation.x = 0.05 + ud.curLean * 1.1;
+          if (ud.torso) ud.torso.rotation.x = 0.05 + ud.curLean * 1.1; // curLean 已含 leanScale 缩放, 旋转角自动同比缩小
         }
       }
     });
@@ -1966,6 +2094,7 @@
   }
   function setLobbyView() {
     mode = 'lobby'; focusTable = null; fpEye = null; fpLook = null;
+    if (avatar) pushOutOfColliders(avatar.position); // 离桌位置在碰撞圈内 (座位), 回大厅先推出避免镜头跳变
     if (camera.fov !== undefined) { camera.fov = 55; camera.updateProjectionMatrix(); }
     fpHandState.target = 0; // 离桌收起前景手
     Object.keys(tables).forEach(function (id) {
@@ -2000,7 +2129,12 @@
       // v1.13 新增观测项: 三角面数 (桩环境无 renderer.info 时为 null) / 前景手举起量 / 围观者与流光计数
       triangles: (renderer && renderer.info && renderer.info.render) ? renderer.info.render.triangles : null,
       handLift: +fpHandState.lift.toFixed(3), handTarget: fpHandState.target,
-      crowd: crowdFigs.length, auras: auras.length
+      crowd: crowdFigs.length, auras: auras.length,
+      // 建模管线观测项: 碰撞体数量 / 化身逻辑位置 (碰撞验证) / 模型加载状态与模板数
+      colliders: colliders.length,
+      avatarPos: avatar ? { x: +avatar.position.x.toFixed(2), z: +avatar.position.z.toFixed(2) } : null,
+      modelsState: modelsState, modelTemplates: Object.keys(modelTemplates).length,
+      figKinds: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.gltf ? 'glb' : 'proc'; }) : []
     };
   }
 
