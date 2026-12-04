@@ -169,7 +169,10 @@
     }
   }
 
-  var START_CHIPS = 1000; // 每位玩家初始筹码 (引擎内部记账单位, 显示时按本桌大盲换算为 BB)
+  /* v1.16: 入座起始筹码 = 本桌大盲 × 100 (各桌统一 100 BB 深度)。
+     旧版写死 1000 筹码: 双人桌(大盲 20)=50 BB、3 人桌(大盲 40)=25 BB、6 人桌(大盲 100)=10 BB, 深度参差。
+     startChips(table) 是前端唯一的买入口径: 入座买入 / 大厅桌卡买入显示 / 破产补给 全部走它。 */
+  function startChips(table) { return (table ? table.bb : 20) * 100; }
   /* v1.6: 金额呈现统一走引擎的 formatBB/toBB, 禁止各处自己拼数字。
      fmtBB(chips[, unit]) -> "X BB" 文案; bbNum -> BB 数值 (输入框回填用)。
      unit 缺省取当前桌大盲 (myTable.bb), 大厅桌卡按各桌自己的大盲传参。 */
@@ -188,7 +191,7 @@
       var taken = takenSeats(t.id);
       var dots = '';
       for (var i = 0; i < t.seats; i++) dots += '<div class="seatDot' + (taken[i] ? ' taken' : '') + '">' + (i + 1) + '</div>';
-      html += '<div class="tableCard"><h3>' + t.name + ' <span class="small">盲注 ' + fmtBB(t.sb, t.bb) + ' / ' + fmtBB(t.bb, t.bb) + ' · 买入 ' + fmtBB(START_CHIPS, t.bb) + '</span></h3>' +
+      html += '<div class="tableCard"><h3>' + t.name + ' <span class="small">盲注 ' + fmtBB(t.sb, t.bb) + ' / ' + fmtBB(t.bb, t.bb) + ' · 买入 ' + fmtBB(startChips(t), t.bb) + '</span></h3>' +
         '<div class="dealerChip"><span class="dealerFace" style="background:' + t.dealer.dressCss + '"></span><span>荷官: <b>' + t.dealer.name + '</b> 在线发牌</span></div>' +
         '<div class="seatDots">' + dots + '</div>' +
         '<div class="row">' +
@@ -266,7 +269,7 @@
     for (var i = 0; i < myTable.seats; i++) {
       var o = occ[i];
       if (!o) continue;
-      eng.addPlayer({ id: 'seat' + i, name: o.name, role: o.role, chips: START_CHIPS });
+      eng.addPlayer({ id: 'seat' + i, name: o.name, role: o.role, chips: startChips(myTable) });
       if (o.ai) ai.add('seat' + i);
     }
     S = { engine: eng, ai: ai, humanId: humanId };
@@ -276,7 +279,7 @@
     var e = S.engine;
     if (e.phase !== 'complete' && e.phase !== 'idle') return; // 对局进行中忽略「开始对局」的重复点击 (引擎层也会抛错拦截)
     var withChips = e.players.filter(function (p) { return p.chips > 0; });
-    if (withChips.length < 2) e.players.forEach(function (p) { if (p.chips <= 0) p.chips = START_CHIPS; }); // 娱乐补给: 只补破产玩家, 不再把有筹码玩家的筹码重置成 1000 (v1.4 修复)
+    if (withChips.length < 2) e.players.forEach(function (p) { if (p.chips <= 0) p.chips = startChips(myTable); }); // 娱乐补给: 只补破产玩家 (补本桌 100 BB 买入额), 不重置有筹码玩家的筹码 (v1.4 修复; 金额 v1.16 改按桌)
     e.startHand();
     afterEngineChange();
   }

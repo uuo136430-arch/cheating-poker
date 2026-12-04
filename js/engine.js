@@ -204,7 +204,7 @@
       if (!ROLES[p.role]) throw new Error('未知角色: ' + p.role);
       if (this.players.some(x => x.id === p.id)) throw new Error('重复玩家id');
       this.players.push({
-        id: p.id, name: p.name, role: p.role, chips: p.chips != null ? p.chips : 1000,
+        id: p.id, name: p.name, role: p.role, chips: p.chips != null ? p.chips : 100 * this.bigBlind, // v1.16: 未传筹码时的默认买入 = 100 BB (旧值写死 1000, 与各桌大盲脱节); 前端与模拟均显式传 chips, 此兜底不改变其口径
         hole: [], streetBet: 0, totalInvested: 0, folded: true, allin: false, acted: false,
         skillsUsed: {}, defensePreset: null, defenseUsed: null, defenseFired: false, defensePresetCount: 0, intel: [], knownExtra: [],
         accuseUsed: false, evidence: null, fakeHole: null, isAI: !!p.isAI,
