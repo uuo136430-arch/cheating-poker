@@ -109,17 +109,25 @@
     qimeng: { name: '绮梦', title: '赌圣·魅惑型', skills: ['dreamfog', 'seal', 'decoy'] },
     longwu: { name: '龙五', title: '赌神·守护型', skills: ['observe', 'deathstare', 'bodyshield'] },
     sanshu: { name: '三叔', title: '赌圣·废牌运气型', skills: ['recycle', 'eavesdrop', 'luck'] },
-    dajun: { name: '大军', title: '赌侠·特异功能干扰型', skills: ['hypnosis', 'blindfold', 'aegis'] }
+    dajun: { name: '大军', title: '赌侠·特异功能干扰型', skills: ['hypnosis', 'blindfold', 'aegis'] },
+    haitang: { name: '海棠', title: '赌神2·枪手型', skills: ['snipe', 'forceplay', 'killerinstinct'] },
+    azhen: { name: '阿珍', title: '赌神·读人型', skills: ['intuition', 'softpower', 'stillness'] },
+    fangzi: { name: '川岛芳子', title: '赌侠2·间谍型', skills: ['stealseq', 'transplant', 'counterintel'] },
+    chouxiaochi: { name: '仇笑痴', title: '赌神2·枭雄型', skills: ['pierce', 'ruthless', 'vindictive'] },
+    xiaolaba: { name: '小喇叭', title: '赌神2·招摇型', skills: ['impersonate', 'bluffbet', 'flee'] },
+    housaiyin: { name: '侯赛因', title: '赌侠·设局型', skills: ['trap', 'turnhost', 'ferrypath'] },
+    huagulong: { name: '化骨龙', title: '赌侠1999·市井型', skills: ['scrapflip', 'peeksneak', 'scoundrel'] },
+    rumeng: { name: '如梦', title: '赌侠2·双生型', skills: ['fogview', 'swapdream', 'resonance'] }
   };
   /* 结算层级 (v1.8/v1.9): L1 牌堆层 → L2 信息层 → L3 干扰层 → L4 自身层 → L5 交互层 → L6 证据刷新。
    * 梦境干扰的延迟标记、催眠术的恍惚标记都在信息层结算前由预处理挂上 (见 _resolveSkills);
    * 催眠的目标偏移在各层分发时处理; 狗屎运改指在目标防御判定之前处理 (见 _luckChain)。 */
   const SKILLS = {
-    listen: { name: '听声辨点', role: 'gaojin', kind: 'active', layer: 2, power: 3, desc: '获知指定对手一张底牌的点数(不知花色),对方会收到含技能名的提示' },
+    listen: { name: '听声辨点', role: 'gaojin', kind: 'active', layer: 2, power: 3, desc: '获知指定对手一张底牌的点数(不知花色),暗中进行,对方无从察觉(其感知型防御如千术预警仍按自身规则察觉)' },
     swap: { name: '瞬间换牌', role: 'gaojin', kind: 'active', layer: 5, power: 4, desc: '自己一张底牌与指定对手一张底牌精准交换,双方立刻看到新牌;涉及牌位本阶段锁定' },
     warning: { name: '千术预警', role: 'gaojin', kind: 'defense', power: 2, desc: '防御·每手1次:本阶段指向自己的技能发动时获知发动者+技能名,效果照常生效' },
     peek: { name: '透视眼', role: 'axing', kind: 'active', layer: 2, power: 3, desc: '查看下一张公共牌的完整牌面,仅自己可见' },
-    forge: { name: '搓牌变牌', role: 'axing', kind: 'active', layer: 4, power: 4, desc: '把自己一张底牌改为任意点数(花色不变),带责任标记;摊牌与已亮牌重复则判负' },
+    forge: { name: '搓牌变牌', role: 'axing', kind: 'active', layer: 4, power: 4, desc: '把自己一张底牌改为任意点数(花色不变),带责任标记;重复牌一旦被他人掌握,荷官当场判罚强制弃牌并损失已投入筹码,摊牌重复亦判负' },
     mindshield: { name: '意念对抗', role: 'axing', kind: 'defense', power: 2, desc: '防御·每手1次:抵消本阶段第一个指向自己的操控技能,发动者立刻收到失败通知;不挡侦查' },
     redraw: { name: '飞牌换底', role: 'xiaodao', kind: 'active', layer: 1, power: 3, desc: '自己一张底牌回牌堆洗入,抽牌堆顶1张为新底牌(随机)' },
     shuffle: { name: '控牌洗牌', role: 'xiaodao', kind: 'active', layer: 1, power: 3, desc: '牌堆顶3张随机重排,自己也不知新顺序' },
@@ -127,10 +135,10 @@
     boardswap: { name: '魔术换景', role: 'shiyijian', kind: 'active', layer: 1, power: 4, desc: '公开表演:把一张指定的已发公共牌与牌堆顶交换,被换下的公共牌进弃牌堆;换上来的牌是正常牌(无造牌标记)。翻前无公共牌时不可用' },
     prophecy: { name: '预言标记', role: 'shiyijian', kind: 'active', layer: 2, power: 3, desc: '选「转牌」或「河牌」,立即获知该位置将发出的牌的完整牌面。注意:标记的是那张牌本身,不是位置——之后牌堆顺序被改变时,情报仍指那张牌(它最终可能不在所选位置发出)' },
     misdirect: { name: '障眼遁术', role: 'shiyijian', kind: 'defense', power: 2, desc: '防御·每手1次:本阶段第一个指向自己的操控技能不被抵消,而是被转移到牌堆(对方实际与牌堆顶完成交换,反馈与真成功完全相同,无从察觉);街末私下告知你已触发(不告知对方技能名)' },
-    markeye: { name: '记号眼', role: 'chenjincheng', kind: 'active', layer: 2, power: 2, desc: '看指定对手一张底牌的花色(只有花色),对方完全无提示;情报过期规则同听声辨点(牌被换走即作废)' },
+    markeye: { name: '记号眼', role: 'chenjincheng', kind: 'active', layer: 2, power: 2, desc: '看指定对手一张底牌的花色(只有花色),对方无从察觉(感知型防御除外);情报过期规则同听声辨点(牌被换走即作废)' },
     borrowknife: { name: '借刀换牌', role: 'chenjincheng', kind: 'active', layer: 5, power: 4, desc: '限3人及以上对局:指定另外两名玩家各出一张底牌互换,自己不参与。任一侧防御成功阻挡则整次交换失败(只告知你失败,不说是哪侧挡的)' },
     counterplay: { name: '将计就计', role: 'chenjincheng', kind: 'defense', power: 3, desc: '防御·每手1次:本街被换牌类技能命中时不抵消,换牌照常发生;轮到你下注行动前,你可二选一:保留换来的牌/换回原牌(只有你自己知道);未选择或先弃牌则默认保留' },
-    dreamfog: { name: '梦境干扰', role: 'qimeng', kind: 'active', layer: 3, power: 4, desc: '干扰类:指定一名对手,他本街通过自己信息类技能(听声/透视/预言/记号/观察)获得的结果延迟到他完成本街下注行动后才送达;他只会察觉「一阵恍惚、情报被延迟」,不知是谁所为' },
+    dreamfog: { name: '梦境干扰', role: 'qimeng', kind: 'active', layer: 3, power: 4, desc: '干扰类:指定一名对手,他本街通过自己信息类技能(听声/透视/预言/记号/观察/直觉/牌序等)获得的结果延迟到他完成本街下注行动后才送达;他只会察觉「一阵恍惚、情报被延迟」,不知是谁所为' },
     seal: { name: '飞针封穴', role: 'qimeng', kind: 'active', layer: 3, power: 3, desc: '干扰类·公开动作:选一名对手及其一个尚未使用的技能,封印至本手结束(全桌可见)。只能封未使用的技能,本街已提交的防御=已使用,不可封' },
     decoy: { name: '替身娃娃', role: 'qimeng', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的信息类技能(听声/记号/观察)返回伪造结果,侦查者无从察觉;街末私下告知你已触发(不告知对方技能名)。对操控类无效' },
     observe: { name: '观察入微', role: 'longwu', kind: 'active', layer: 2, power: 3, desc: '获知指定对手本手至今已使用过的技能清单(名称列表),仅自己可见。这是唯一能合法获知他人技能使用情况的通道' },
@@ -141,16 +149,43 @@
     luck: { name: '狗屎运', role: 'sanshu', kind: 'passive', power: 4, desc: '被动防御(全场唯一,无需提交、不占技能名额):本手内第一次成为信息类或操控类技能的目标时,该技能自动随机改指到另一名仍在局中的玩家(不能改指回你或原施术者;无其他合法目标则不触发),改指后按新目标正常结算(含其防御判定);施术者不会收到改指提示,你只知道技能被弹走了、不知弹给了谁。被动技能不可被飞针封穴封印' },
     hypnosis: { name: '催眠术', role: 'dajun', kind: 'active', layer: 3, power: 4, desc: '干扰类:指定一名对手,他本街提交的主动技能在结算时目标随机偏移到另一名合法目标(合法目标含你本人,可能歪打到你;技能无目标或唯一合法目标就是原目标时不偏移);对方提交后只察觉「一阵恍惚」,不知是谁所为。对被动技能(耳听八方/狗屎运)无效;对方本街没用主动技能则落空不返还' },
     blindfold: { name: '发功蒙眼', role: 'dajun', kind: 'active', layer: 3, power: 3, desc: '干扰类:指定一名对手及其一张底牌牌位,本街内他在自己的视图(HUD大牌与3D自牌)里看不见那张牌(显示为牌背),下街自动恢复;遮蔽跟牌位不跟牌——该牌位被换入的新牌同样看不见。不影响该牌的实际结算与摊牌' },
-    aegis: { name: '功力护罩', role: 'dajun', kind: 'defense', power: 2, desc: '防御·每手1次:本街内指向自己的干扰类技能(梦境干扰/催眠术/发功蒙眼/飞针封穴)全部无效,施术者私下收到「被功力护罩挡下」;对信息类、操控类技能无效' }
+    aegis: { name: '功力护罩', role: 'dajun', kind: 'defense', power: 2, desc: '防御·每手1次:本街内指向自己的干扰类技能(梦境干扰/催眠术/发功蒙眼/飞针封穴/枪口逼牌/以柔克刚)全部无效,施术者私下收到「被功力护罩挡下」;对信息类、操控类技能无效' },
+    snipe: { name: '狙击标记', role: 'haitang', kind: 'active', layer: 2, power: 3, desc: '选一张你看得见的牌(任意一张已发公共牌,或你自己的一张底牌)暗中标记:本手内每当这张牌被技能移动(被换走、被换下台面、被回收放回牌堆、被发出等),你都会私下获知它的新去向;若它被造牌改写,或场上出现伪造的同名牌,你也会第一时间获知。暗中进行,被标记者无从察觉' },
+    forceplay: { name: '枪口逼牌', role: 'haitang', kind: 'active', layer: 3, power: 4, desc: '干扰类·公开:指定一名对手,迫使其在本街轮到自己行动时当众亮出一张底牌(由对方自选),亮出的牌本手内全桌可见。亮牌本身不触发判罚;但若亮出的牌与他人已知的牌重复,证据照常成立、荷官照常判罚' },
+    killerinstinct: { name: '杀手直觉', role: 'haitang', kind: 'passive', power: 2, desc: '被动情报(无需提交):本手内每当有玩家发动造牌类技能(搓牌变牌),你都会在该街私下收到一句「有人造牌」的警示,但不知是谁、造了什么牌。每街最多提醒一次,不受梦境干扰延迟。被动技能不可被飞针封穴封印' },
+    intuition: { name: '直觉感应', role: 'azhen', kind: 'active', layer: 2, power: 3, desc: '获知指定对手底牌的结构信息:两张牌是否成对、是否同花、是否含A,三项逐项告知,不透露任何具体牌面。暗中进行,对方无从察觉(其感知型防御如千术预警仍按自身规则察觉)' },
+    softpower: { name: '以柔克刚', role: 'azhen', kind: 'active', layer: 3, power: 4, desc: '干扰类:指定一名对手,本街内他不能加注(只能过牌、跟注或弃牌;全下也只能到跟注额)。他会私下获知自己本街不可加注,但不知是谁所为;全桌只会看到他这一街没有加注' },
+    stillness: { name: '以静制动', role: 'azhen', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的干扰类技能被无声抵消(发动者只知落空,不知原因);街末私下告知你发动者的身份(不告知其技能名)' },
+    stealseq: { name: '窃取牌序', role: 'fangzi', kind: 'active', layer: 2, power: 3, desc: '查看牌堆顶部三张牌的完整牌面与先后顺序,仅自己可见。只是看,不改变牌序;之后牌堆若被洗动(洗牌/换底/回收/换景等改变牌堆构成与顺序的技能),情报随之过期' },
+    transplant: { name: '移花接木', role: 'fangzi', kind: 'active', layer: 5, power: 4, desc: '操控类:暗中将自己一张底牌与一张已发公共牌交换——换来的公共牌成为你的底牌,你的旧底牌成为新的公共牌,全桌按新公共牌结算,无人察觉。翻前无公共牌时不可用。交换的都是真牌、不产生造牌标记;但换上台面的牌即刻公开,若它与他人已知的造牌重复,证据照常成立、荷官照常判罚' },
+    counterintel: { name: '反间之计', role: 'fangzi', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的信息类技能被无声截断——侦查者只得到「一无所获」的结果,无从分辨是扑空还是被反制;街末私下告知你侦查者的身份(不告知其技能名)' },
+    pierce: { name: '一眼穿心', role: 'chouxiaochi', kind: 'active', layer: 2, power: 4, desc: '获知指定对手两张底牌中点数较高一张的完整牌面(点数与花色),仅自己可见。看哪张由牌定、不可自选。暗中进行,对方无从察觉(其感知型防御仍按自身规则察觉)' },
+    ruthless: { name: '赶尽杀绝', role: 'chouxiaochi', kind: 'active', layer: 3, power: 3, desc: '干扰类·公开:公开点名一名对手,本街下注阶段他不能弃牌(只能过牌、跟注、加注或全下)。全桌都看得见这句放话' },
+    vindictive: { name: '睚眦必报', role: 'chouxiaochi', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的操控类技能被抵消(发动者收到被抵消通知);街末私下告知你发动者的身份(不告知其技能名)' },
+    impersonate: { name: '狐假虎威', role: 'xiaolaba', kind: 'active', layer: 4, power: 4, desc: '指定一名其他玩家作「替身」,发动后本手持续:本手内你使用技能时,一切会点出你身份的呈现(千术预警的点名、公开技能的全桌公告、防御技能街末告知的身份)都改报替身之名。技能效果与结算完全照常,替身不会收到任何提示;观察入微按人检索的清单不受影响' },
+    bluffbet: { name: '虚张声势', role: 'xiaolaba', kind: 'active', layer: 3, power: 3, desc: '干扰类:本街内你做出的加注(含全下),在其他玩家的视图与日志中显示为实际金额的两倍,筹码仍按实际金额结算;本街下注结束时,向全桌揭晓真实金额。本街你若没有加注,则落空不返还' },
+    flee: { name: '抱头鼠窜', role: 'xiaolaba', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的干扰类技能被抵消(发动者收到失败通知);但作为代价,你本街内不能加注(只能过牌、跟注或弃牌)' },
+    trap: { name: '请君入瓮', role: 'housaiyin', kind: 'active', layer: 3, power: 4, desc: '干扰类·暗中设局:暗中指定一名对手设下陷阱。若该对手在下一街发动主动技能,其技能结算后,他的一张底牌(随机)被当众亮出至本手结束;若他下一街没有发动主动技能,此局落空。设局时无人察觉,中计时全桌可见' },
+    turnhost: { name: '反客为主', role: 'housaiyin', kind: 'defense', power: 3, desc: '防御·每手1次:本街第一个指向自己的操控或干扰技能不抵消、照常生效;但你私下获知发动者的身份(不告知其技能名),且本手内你对该发动者发动的技能无视其一切防御(被动狗屎运除外)' },
+    ferrypath: { name: '暗度陈仓', role: 'housaiyin', kind: 'active', layer: 1, power: 2, desc: '牌堆类:将牌堆顶的一张牌移到牌堆底部,暗中进行,你自己也不看这张牌。没有人知道被沉底的是什么——包括你' },
+    scrapflip: { name: '烂牌翻身', role: 'huagulong', kind: 'active', layer: 5, power: 4, desc: '操控类:将自己一张底牌与弃牌堆中随机一张交换,换出的底牌进入弃牌堆;弃牌堆为空时不可用。换来哪张全凭运气;若换来的牌带造牌责任标记,标记随牌,日后重复被他人掌握,照常触发荷官判罚' },
+    peeksneak: { name: '小偷小摸', role: 'huagulong', kind: 'active', layer: 1, power: 3, desc: '牌堆类:查看牌堆顶两张牌的完整牌面,然后可以将这两张上下交换(也可以不换),仅自己知道。此后牌堆若被洗动,情报随之过期' },
+    scoundrel: { name: '死皮赖脸', role: 'huagulong', kind: 'defense', power: 2, desc: '防御·每手1次:本街第一个指向自己的干扰类技能被无声抵消(发动者只知落空,不知原因);且自此本手内指向你的干扰类技能全部无效。但作为代价,自抵消触发起,你本手内不能再使用任何主动技能' },
+    fogview: { name: '雾里看花', role: 'rumeng', kind: 'active', layer: 3, power: 4, desc: '干扰类:指定一名对手与一张已发公共牌,本街内该对手在自己视图中看到的这张公共牌,会显示为你指定的任意点数与花色(仅显示层造假,实际牌面与结算不变);他无从察觉,下街自动恢复。翻前无公共牌时不可用' },
+    swapdream: { name: '真假如梦', role: 'rumeng', kind: 'defense', power: 3, desc: '防御·每手1次:本街指向自己的信息类技能,查到的你两张底牌的信息左右互换(查左得右、查右得左,点数花色皆然),侦查者无从察觉;街末私下告知你已触发(不告知对方身份与技能名)。结构类情报(直觉感应)不按牌位取数,不受影响' },
+    resonance: { name: '心有灵犀', role: 'rumeng', kind: 'active', layer: 2, power: 2, desc: '选一张已发公共牌,获知与它同点数的其余牌在牌堆中的存量与大致分布——还剩几张、位于牌堆前段/中段/后段,仅自己可见。暗中进行,对方无从察觉' }
   };
   const STREET_NAMES = ['翻前', '翻牌', '转牌', '河牌'];
   /* v1.9 技能类别 (狗屎运改指的判定口径): info 信息类 / manip 操控类 — 只有这两类指向三叔时会被狗屎运弹开;
    * disrupt 干扰类不触发狗屎运 (但会被功力护罩拦截, 拦截名单在各技能结算处逐项判定)。 */
   const SKILL_CLASS = {
     listen: 'info', peek: 'info', prophecy: 'info', markeye: 'info', observe: 'info',
-    swap: 'manip', borrowknife: 'manip',
+    snipe: 'info', intuition: 'info', stealseq: 'info', pierce: 'info', resonance: 'info',
+    swap: 'manip', borrowknife: 'manip', transplant: 'manip', scrapflip: 'manip',
     dreamfog: 'disrupt', seal: 'disrupt', deathstare: 'disrupt', hypnosis: 'disrupt', blindfold: 'disrupt',
-    shuffle: 'deck', boardswap: 'deck', redraw: 'self', forge: 'self', recycle: 'deck'
+    forceplay: 'disrupt', softpower: 'disrupt', ruthless: 'disrupt', bluffbet: 'disrupt', trap: 'disrupt', fogview: 'disrupt',
+    shuffle: 'deck', boardswap: 'deck', redraw: 'self', forge: 'self', recycle: 'deck',
+    ferrypath: 'deck', peeksneak: 'deck', impersonate: 'self'
   };
 
   /* ---------------- BB 计价格式化 (v1.6) ----------------
@@ -210,7 +245,7 @@
         // 在技能阶段提交; streetSkillUsed = 本街已提交的技能 key, streetDefense = 本街提交的
         // 防御技能 key (结算先登记防御再结算攻击), 两者每街开局清零; 被动技能不占名额
         streetSkillUsed: null,
-        accuseUsed: false, evidence: null, fakeHole: null, isAI: !!p.isAI,
+        fakeHole: null, isAI: !!p.isAI,
         // v1.8 新状态: sealed=被飞针封穴的技能(本手); lockedAttackers=被以身挡牌反锁的攻击者(本手, 记在龙五本人身上);
         // staredBy=本街对自己施放死亡凝视的玩家(记在被凝视者身上); foggedBy/foggedStreet=本街梦境干扰来源;
         // delayedIntel=被梦境干扰暂存的情报; pendingChoice=将计就计待决选择
@@ -219,7 +254,21 @@
         // v1.9 新状态: maskedSlots=本街被发功蒙眼遮蔽的底牌牌位 (记在被蒙眼者身上, 跟牌位不跟牌);
         // hypnotizedBy/hypnotizedStreet=本街催眠来源 (记在被催眠者身上); luckFired=狗屎运本手是否已触发
         // (内部计数, 不进任何视图); eavesdropStreet=耳听八方最近一次送达的街道 (每街最多1次)
-        maskedSlots: {}, hypnotizedBy: null, hypnotizedStreet: -1, luckFired: false, eavesdropStreet: -1
+        maskedSlots: {}, hypnotizedBy: null, hypnotizedStreet: -1, luckFired: false, eavesdropStreet: -1,
+        // v1.21 新角色状态: snipeMark=狙击标记的牌 (uid/cardId/上次已知去向/伪造警示已发);
+        // killerStreet=杀手直觉最近一次提醒的街道 (每街至多一次); revealedUids=被枪口逼牌
+        // 亮出的底牌牌位 (本手内全桌可见); pendingReveal=待本人行动时自选要亮的牌;
+        // noRaiseStreet=被以柔克刚压制不可加注的街道; defenseAttackerId=以静制动/反间之计
+        // 触发时暗中记下的发动者 (街末只告知防御者本人)
+        snipeMark: null, killerStreet: -1, revealedUids: {}, pendingReveal: null, noRaiseStreet: -1, defenseAttackerId: null,
+        // v1.21 第二批新角色状态: impersonateId=狐假虎威的替身 (本手, 只改呈现不改记账);
+        // noFoldStreet=被赶尽杀绝禁止弃牌的街道; bluffStreet/bluffRaised/bluffShownBet=虚张声势
+        // (本街是否已吹过加注/他人视图里的显示额, 仅呈现层); trapBy/trapStreet=请君入瓮陷阱
+        // (记在被设局者身上); turnhostPierceId=反客为主摸清的发动者 (本手内对他破防);
+        // scoundrelArmed=死皮赖脸已触发 (本手干扰免疫); noActiveHand=死皮赖脸代价 (本手禁主动);
+        // viewFog=雾里看花 (记在被雾者身上: 本街其视图里某张公共牌的假面)
+        impersonateId: null, noFoldStreet: -1, bluffStreet: -1, bluffRaised: false, bluffShownBet: 0,
+        trapBy: null, trapStreet: -1, turnhostPierceId: null, scoundrelArmed: false, noActiveHand: false, viewFog: null
       });
       return this;
     }
@@ -253,11 +302,15 @@
         p.hole = []; p.streetBet = 0; p.totalInvested = 0;
         p.folded = p.chips <= 0; p.allin = false; p.acted = false;
         p.skillsUsed = {}; p.streetDefense = null; p.defenseFired = false; p.streetSkillUsed = null; p.intel = [];
-        p.knownExtra = []; p.accuseUsed = false; p.evidence = null; p.fakeHole = null;
+        p.knownExtra = []; p.fakeHole = null;
         p.sealed = {}; p.lockedAttackers = {}; p.staredBy = {}; p.foggedBy = null; p.foggedStreet = -1;
         p.delayedIntel = []; p.pendingChoice = null;
         p.maskedSlots = {}; p.hypnotizedBy = null; p.hypnotizedStreet = -1; p.luckFired = false; p.eavesdropStreet = -1;
+        p.snipeMark = null; p.killerStreet = -1; p.revealedUids = {}; p.pendingReveal = null; p.noRaiseStreet = -1; p.defenseAttackerId = null;
+        p.impersonateId = null; p.noFoldStreet = -1; p.bluffStreet = -1; p.bluffRaised = false; p.bluffShownBet = 0;
+        p.trapBy = null; p.trapStreet = -1; p.turnhostPierceId = null; p.scoundrelArmed = false; p.noActiveHand = false; p.viewFog = null;
       }
+      this.bluffBetPid = null;
       // 发底牌2轮
       for (let round = 0; round < 2; round++)
         for (const p of this.seatedOrder()) if (!p.folded) p.hole.push(this.deck.pop());
@@ -298,7 +351,7 @@
     _beginSkillPhaseOrBetting() {
       // v1.18 规则简化 (Louis 拍板): 防御不再预置, 取消独立防御阶段 —— 防御技能与主动技能
       // 完全一样, 在每街的技能阶段里一起秘密提交。每街开局清零本街技能名额与本街防御登记。
-      for (const p of this.players) { p.streetSkillUsed = null; p.streetDefense = null; p.defenseFired = false; }
+      for (const p of this.players) { p.streetSkillUsed = null; p.streetDefense = null; p.defenseFired = false; p.defenseAttackerId = null; }
       if (this.street <= 2) {
         this._beginSkillSubmit();
       } else {
@@ -324,6 +377,9 @@
             // 每手一次: 已用过的技能 (含防御) 再次提交不生效, 私下提示本人
             // (提交本身照常被接受为「本街不再行动」, 不卡阶段)
             this.log('⛔ 「' + def.name + '」每手只能使用一次,你本手已经使用过,本次提交不生效', id);
+          } else if (def.kind === 'active' && p.noActiveHand) {
+            // v1.21 死皮赖脸代价: 触发后本手内不能再使用任何主动技能 (提交不生效, 不消耗)
+            this.log('⛔ 你的「死皮赖脸」代价已生效: 本手内你不能再使用主动技能(本次提交不生效)', id);
           } else if (p.sealed && p.sealed[skill.type]) {
             // v1.8 飞针封穴: 被封印的技能本手不可提交 (提交不生效, 技能不消耗), 私下提示本人
             this.log('⛔ 你的「' + def.name + '」已被「飞针封穴」封印,本手内不可用(本次提交不生效)', id);
@@ -384,6 +440,43 @@
       }
       return true;
     }
+    /* v1.21 枪口逼牌待决: 被逼牌者轮到自己下注行动时, 先自选一张底牌亮出
+     * (submitAction 在选定前只放行弃牌)。亮出的牌本手内全桌可见, 并立即记入
+     * 所有其他玩家的已知牌 (证据系统据此核查重复造牌, 与公共牌同口径)。 */
+    submitReveal(id, slot) {
+      const p = this.player(id);
+      if (!p || !p.pendingReveal) return false;
+      if (this.phase !== 'betting' || this.currentActorId !== id) return false;
+      slot = slot | 0;
+      if (!p.hole[slot]) return false;
+      this._applyReveal(p, slot);
+      // 亮牌可能触发荷官判罚把亮牌者本人罚下 (他亮出的正是自己造的重复牌):
+      // 他已无法行动, 按弃牌同口径推进回合, 否则下注轮会卡在已弃牌的行动者身上
+      if (p.folded && this.phase === 'betting' && this.currentActorId === id) {
+        if (this.activePlayers().length <= 1) { this._endHandByFold(); return true; }
+        this.currentActorId = this._nextActor(id);
+        this._pump();
+      }
+      return true;
+    }
+    _applyReveal(p, slot) {
+      p.pendingReveal = null;
+      const c = p.hole[slot];
+      p.revealedUids[c.uid] = true; // 按 uid 记账: 亮牌者日后弃牌、底牌被回收移位也不会错位泄露未亮的牌
+      for (const q of this.players) if (q.id !== p.id) q.knownExtra.push({ uid: c.uid, cardId: c.id });
+      this.publicLog('🔫 ' + p.name + ' 在「枪口逼牌」下亮出了一张底牌: ' + cardStr(c) + '(本手内全桌可见)');
+      this._refreshAllEvidence(); // 亮出的牌若与他人已知的造牌重复, 荷官当场判罚
+    }
+    // 整街未轮到行动 (如已全下) 时在街末自动亮出: 按「泄露最少」自选 — 优先亮与公共牌不搭界的低牌
+    _autoReveal(p) {
+      if (!p.pendingReveal || p.folded) { p.pendingReveal = null; return; }
+      let slot = 0;
+      if (p.hole.length >= 2) {
+        const leak = c => c.rank + (this.board.some(b => b.rank === c.rank) ? 8 : 0) + (c.rank >= 11 ? 2 : 0);
+        slot = leak(p.hole[0]) <= leak(p.hole[1]) ? 0 : 1;
+      }
+      this._applyReveal(p, slot);
+    }
     // 技能优先顺序: 优先位与庄家按钮独立, 每手顺移一格, 每阶段再顺移一位
     priorityOrder() {
       const n = this.players.length;
@@ -412,7 +505,8 @@
         .sort((a, b) => rank(a.pid) - rank(b.pid));
       // 预处理: 催眠术挂恍惚标记 (目标偏移在各层分发时处理, 见 _maybeOffset)。同街对封压制 (封穴在标记层先胜)
       // 与功力护罩拦截 (干扰类对本街已提交护罩者无效) 与梦境干扰同口径。被催眠者只收到恍惚提示, 不知是谁所为。
-      this._hypApplied = {}; this._hypBlocked = {};
+      this._hypApplied = {}; this._hypBlocked = {}; this._hypStilled = {};
+      this._hypFlee = {}; this._hypScoundrel = {}; this._fogFlee = {}; this._fogScoundrel = {};
       // v1.18 审计修复 BUG-C: 「封穴在标记层先胜」的压制只统计真正能落印的封穴。两种封穴落不了印,
       // 不得据此压制目标技能: (1) 技能拥有者本街已提交了功力护罩 — 封穴在 L3 会被护罩挡下、根本不落印
       // (修复前: 大军护罩挡下封穴后, 其催眠仍被预处理压制失效); (2) 封穴者本人已被催眠且存在其他
@@ -432,6 +526,11 @@
         const t = this.player(x.skill.targetId);
         if (!t || t.folded || t.id === x.pid) continue;
         if (t.streetDefense === 'aegis') { this._hypBlocked[x.pid] = t.id; continue; }
+        // v1.21 以静制动: 无声抵消第一个指向自己的干扰 (催眠在标记层就被截断, 恍惚标记不挂)
+        if (t.streetDefense === 'stillness' && !t.defenseFired) { t.defenseFired = true; t.defenseAttackerId = x.pid; this._hypStilled[x.pid] = t.id; continue; }
+        // v1.21 第二批: 抱头鼠窜 (抵消+自缚加注) / 死皮赖脸 (无声抵消+武装本手免疫) 同样在标记层截断催眠
+        if (this._fleeBlock(t, x.pid)) { this._hypFlee[x.pid] = t.id; continue; }
+        if (this._scoundrelBlock(t, x.pid)) { this._hypScoundrel[x.pid] = t.id; continue; }
         t.hypnotizedBy = x.pid; t.hypnotizedStreet = this.street;
         this._hypApplied[x.pid] = true;
       }
@@ -449,48 +548,84 @@
       }
       // 预处理: 梦境干扰挂标记 (对本街 L2 情报生效)。若本街有人提交了封印该绮梦「梦境干扰」的飞针, 雾不生效 (封穴在标记层先胜);
       // 目标本街已提交功力护罩时雾被挡下 (见 _doDreamfog 的 blocked 分支)。
-      this._fogApplied = {}; this._fogBlocked = {};
+      this._fogApplied = {}; this._fogBlocked = {}; this._fogStilled = {};
       for (const x of subs.filter(x => x.skill.type === 'dreamfog')) {
         const sealedOff = subs.some(y => y.skill.type === 'seal' && y.skill.targetId === x.pid && y.skill.skillKey === 'dreamfog' && sealSuppresses(y, x.pid));
         if (sealedOff) continue;
         const t = this.player(x.skill.targetId);
         if (t && !t.folded && t.id !== x.pid && t.streetDefense === 'aegis') { this._fogBlocked[x.pid] = t.id; continue; }
+        // v1.21 以静制动: 雾在标记层被无声抵消 (与护罩分支并列, 发动者 L3 只知落空)
+        if (t && !t.folded && t.id !== x.pid && t.streetDefense === 'stillness' && !t.defenseFired) { t.defenseFired = true; t.defenseAttackerId = x.pid; this._fogStilled[x.pid] = t.id; continue; }
+        // v1.21 第二批: 抱头鼠窜/死皮赖脸同样在标记层截断梦境干扰
+        if (t && !t.folded && t.id !== x.pid && this._fleeBlock(t, x.pid)) { this._fogFlee[x.pid] = t.id; continue; }
+        if (t && !t.folded && t.id !== x.pid && this._scoundrelBlock(t, x.pid)) { this._fogScoundrel[x.pid] = t.id; continue; }
         if (this._applyFogMark(x.pid, x.skill)) this._fogApplied[x.pid] = true;
       }
-      // L1 牌堆层: 洗牌 → 换景 → 换底 → 废牌回收 (回收最后结算, 保证"放到牌堆顶"在本层结束时字面成立)
+      // L1 牌堆层: 暗度陈仓 → 洗牌 → 换景 → 换底 → 小偷小摸 → 废牌回收 (回收最后结算, 保证"放到牌堆顶"在本层结束时字面成立)
+      for (const x of byLayer(1).filter(x => x.skill.type === 'ferrypath')) this._doFerrypath(x.pid);
       for (const x of byLayer(1).filter(x => x.skill.type === 'shuffle')) this._doShuffle(x.pid);
       for (const x of byLayer(1).filter(x => x.skill.type === 'boardswap')) this._doBoardswap(x.pid, x.skill);
       for (const x of byLayer(1).filter(x => x.skill.type === 'redraw')) this._doRedraw(x.pid, x.skill);
+      for (const x of byLayer(1).filter(x => x.skill.type === 'peeksneak')) this._doPeeksneak(x.pid, x.skill);
       for (const x of byLayer(1).filter(x => x.skill.type === 'recycle')) this._doRecycle(x.pid, x.skill);
       // L2 信息层
       for (const x of byLayer(2)) {
         this._maybeOffset(x);
+        const restore = this._pierceWrap(x);
         if (x.skill.type === 'listen') this._doListen(x.pid, x.skill);
         else if (x.skill.type === 'peek') this._doPeek(x.pid);
         else if (x.skill.type === 'prophecy') this._doProphecy(x.pid, x.skill);
         else if (x.skill.type === 'markeye') this._doMarkeye(x.pid, x.skill);
         else if (x.skill.type === 'observe') this._doObserve(x.pid, x.skill);
+        else if (x.skill.type === 'snipe') this._doSnipe(x.pid, x.skill);
+        else if (x.skill.type === 'intuition') this._doIntuition(x.pid, x.skill);
+        else if (x.skill.type === 'stealseq') this._doStealseq(x.pid);
+        else if (x.skill.type === 'pierce') this._doPierce(x.pid, x.skill);
+        else if (x.skill.type === 'resonance') this._doResonance(x.pid, x.skill);
+        if (restore) restore();
       }
       // L3 干扰层 (v1.18 审计修复 BUG-A: 分发前同样过 _sealedNow 守卫 — 原先只有 L4/L5 有守卫,
       // 同街同层内封穴按优先位先落印时, 死亡凝视/发功蒙眼/封穴本身仍会照常结算, 与「被封技能不可用」矛盾)
       for (const x of byLayer(3)) {
         this._maybeOffset(x);
         if (this._sealedNow(x)) continue;
+        this._turnhostHook(x);
+        const restore = this._pierceWrap(x);
         if (x.skill.type === 'dreamfog') this._doDreamfog(x.pid, x.skill);
         else if (x.skill.type === 'seal') this._doSeal(x.pid, x.skill);
         else if (x.skill.type === 'deathstare') this._doDeathstare(x.pid, x.skill);
         else if (x.skill.type === 'hypnosis') this._doHypnosis(x.pid, x.skill);
         else if (x.skill.type === 'blindfold') this._doBlindfold(x.pid, x.skill);
+        else if (x.skill.type === 'forceplay') this._doForceplay(x.pid, x.skill);
+        else if (x.skill.type === 'softpower') this._doSoftpower(x.pid, x.skill);
+        else if (x.skill.type === 'ruthless') this._doRuthless(x.pid, x.skill);
+        else if (x.skill.type === 'bluffbet') this._doBluffbet(x.pid, x.skill);
+        else if (x.skill.type === 'trap') this._doTrap(x.pid, x.skill);
+        else if (x.skill.type === 'fogview') this._doFogview(x.pid, x.skill);
+        if (restore) restore();
       }
       // L4 自身层 (被封印的技能在分发时跳过)
-      for (const x of byLayer(4)) if (x.skill.type === 'forge' && !this._sealedNow(x)) this._doForge(x.pid, x.skill);
+      for (const x of byLayer(4)) {
+        if (this._sealedNow(x)) continue;
+        if (x.skill.type === 'forge') this._doForge(x.pid, x.skill);
+        else if (x.skill.type === 'impersonate') this._doImpersonate(x.pid, x.skill);
+      }
       // L5 交互层
       for (const x of byLayer(5)) {
         this._maybeOffset(x);
         if (this._sealedNow(x)) continue;
+        this._turnhostHook(x);
+        const restore = this._pierceWrap(x);
         if (x.skill.type === 'swap') this._doSwap(x.pid, x.skill);
         else if (x.skill.type === 'borrowknife') this._doBorrowknife(x.pid, x.skill);
+        else if (x.skill.type === 'transplant') this._doTransplant(x.pid, x.skill);
+        else if (x.skill.type === 'scrapflip') this._doScrapflip(x.pid, x.skill);
+        if (restore) restore();
       }
+      // 狙击标记流向核查: 本阶段全部技能结算完毕后统一比对标记牌的去向 (净变化)
+      this._checkSnipeMarks();
+      // v1.21 请君入瓮核查: 上一街设下的陷阱在本街技能结算后判定 (亮牌走公开通道, 证据在 L6 刷新)
+      this._checkTraps();
       // L6: 证据刷新
       this._refreshAllEvidence();
     }
@@ -508,13 +643,15 @@
      * knownExtra 是证据记账, 与情报一起延迟 (没拿到情报就不算「知道那张牌」)。 */
     _isFogged(p) { return p && p.foggedBy && p.foggedStreet === this.street; }
     _giveIntel(p, item, knownExtra, logText) {
+      // knownExtra 可为单个对象或数组 (窃取牌序一次入账三张), 延迟投递时原样保留
+      const extras = knownExtra ? (Array.isArray(knownExtra) ? knownExtra : [knownExtra]) : null;
       if (this._isFogged(p)) {
         const first = p.delayedIntel.length === 0;
-        p.delayedIntel.push({ item: item, knownExtra: knownExtra || null });
+        p.delayedIntel.push({ item: item, knownExtra: extras });
         if (first) this.log('💭 你感到一阵恍惚,情报似乎被延迟了(将在你完成本街下注行动后送达)', p.id);
         return 'delayed';
       }
-      if (knownExtra) p.knownExtra.push(knownExtra);
+      if (extras) for (const kx of extras) p.knownExtra.push(kx);
       p.intel.push(item);
       if (logText) this.log(logText, p.id);
       return 'ok';
@@ -522,7 +659,7 @@
     _deliverDelayed(p) {
       if (!p || !p.delayedIntel.length) return;
       for (const d of p.delayedIntel) {
-        if (d.knownExtra) p.knownExtra.push(d.knownExtra);
+        if (d.knownExtra) { const arr = Array.isArray(d.knownExtra) ? d.knownExtra : [d.knownExtra]; for (const kx of arr) p.knownExtra.push(kx); }
         d.item.delayed = true;
         p.intel.push(d.item);
       }
@@ -536,6 +673,14 @@
         if (!p.defenseFired) continue;
         if (p.streetDefense === 'decoy') this.log('你的「替身娃娃」本街已触发: 有一次侦查被引向了假情报(对方无从察觉)', p.id);
         else if (p.streetDefense === 'misdirect') this.log('你的「障眼遁术」本街已触发: 有一次指向你的操控被转移到了牌堆(对方无从察觉)', p.id);
+        // v1.21: 以静制动/反间之计在街末私下告知防御者发动者身份 (不告知其技能名)
+        // 身份告知走呈现名: 发动者若发动了狐假虎威, 这里报出的是替身之名 (内部记账仍是真实身份)
+        else if (p.streetDefense === 'stillness') this.log('你的「以静制动」本街已触发: 对你出手的是 ' + this._presentName(this.player(p.defenseAttackerId)) + '(对方只知落空;你未获知其技能名)', p.id);
+        else if (p.streetDefense === 'counterintel') this.log('你的「反间之计」本街已触发: 暗中侦查你的是 ' + this._presentName(this.player(p.defenseAttackerId)) + '(对方只得到一片空白;你未获知其技能名)', p.id);
+        // v1.21 第二批: 睚眦必报/反客为主街末告知发动者身份 (呈现名); 真假如梦只告知已触发 (不给对方任何信息)
+        else if (p.streetDefense === 'vindictive') this.log('你的「睚眦必报」本街已触发: 对你出手的是 ' + this._presentName(this.player(p.defenseAttackerId)) + '(对方已收到被抵消通知;你未获知其技能名)', p.id);
+        else if (p.streetDefense === 'turnhost') this.log('你的「反客为主」本街已触发: 对你出手的是 ' + this._presentName(this.player(p.defenseAttackerId)) + '——你已摸清他的底细:本手内你对他发动的技能将无视其一切防御(你未获知其技能名)', p.id);
+        else if (p.streetDefense === 'swapdream') this.log('你的「真假如梦」本街已触发: 有侦查者查到的你的底牌信息被左右互换了(对方无从察觉)', p.id);
       }
     }
     _applyFogMark(pid, skill) {
@@ -564,7 +709,7 @@
         if (restB.length) s.target2Id = restB[Math.floor(this.rand() * restB.length)];
         return;
       }
-      if (['listen', 'markeye', 'observe', 'swap', 'dreamfog', 'deathstare', 'seal', 'hypnosis', 'blindfold'].includes(s.type) && s.targetId) {
+      if (['listen', 'markeye', 'observe', 'swap', 'dreamfog', 'deathstare', 'seal', 'hypnosis', 'blindfold', 'intuition', 'forceplay', 'softpower', 'pierce', 'ruthless', 'fogview', 'trap', 'impersonate'].includes(s.type) && s.targetId) {
         const nt = pick(s.targetId);
         if (nt) s.targetId = nt;
       }
@@ -619,6 +764,7 @@
         return;
       }
       p.skillsUsed['recycle'] = true;
+      this._staleDeckIntel(); // v1.21 牌堆顶新增一张牌, 窃得的牌序情报过期
       this.deck.push(card); // 牌堆顶 = 数组末尾 (发牌用 pop)
       // 仅自己可见: 弃掉的底牌是隐藏信息, 回收了哪张只有三叔本人知道
       this.log('你用「废牌回收」把弃牌堆里的 ' + cardStr(card) + ' 放到了牌堆顶', pid);
@@ -630,6 +776,21 @@
         p.skillsUsed['hypnosis'] = true;
         if (t) t.defenseFired = true;
         this.log('你的「催眠术」被 ' + (t ? t.name : '对方') + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._hypStilled && this._hypStilled[pid]) { // v1.21 以静制动: 标记层已无声截断, 发动者只知落空
+        p.skillsUsed['hypnosis'] = true;
+        this.log('你的「催眠术」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._hypFlee && this._hypFlee[pid]) { // v1.21 抱头鼠窜: 抵消, 发动者收到失败通知
+        p.skillsUsed['hypnosis'] = true;
+        this.log('你的「催眠术」被对方的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._hypScoundrel && this._hypScoundrel[pid]) { // v1.21 死皮赖脸: 无声抵消, 发动者只知落空
+        p.skillsUsed['hypnosis'] = true;
+        this.log('你的「催眠术」落空了(未能生效)', pid);
         return;
       }
       // v1.18 审计修复 BUG-D: 恍惚标记在预处理时挂在原目标身上; 若发动者本人被催眠, 其 skill.targetId
@@ -654,6 +815,21 @@
         // 功力护罩: 干扰类无效, 施术者私下收到被挡下通知 (技能算消耗, 与意念对抗挡换牌同口径)
         t.defenseFired = true; p.skillsUsed['blindfold'] = true;
         this.log('你的「发功蒙眼」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { // v1.21 以静制动: 无声抵消, 发动者只知落空 (不给原因)
+        p.skillsUsed['blindfold'] = true;
+        this.log('你的「发功蒙眼」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._fleeBlock(t, pid)) { // v1.21 抱头鼠窜: 抵消, 发动者收到失败通知
+        p.skillsUsed['blindfold'] = true;
+        this.log('你的「发功蒙眼」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._scoundrelBlock(t, pid)) { // v1.21 死皮赖脸: 无声抵消, 发动者只知落空
+        p.skillsUsed['blindfold'] = true;
+        this.log('你的「发功蒙眼」落空了(未能生效)', pid);
         return;
       }
       p.skillsUsed['blindfold'] = true;
@@ -685,9 +861,12 @@
     }
     _triggerWarning(target, attackerId, skillKey) {
       // 千术预警: 只查目标本人本街的防御登记 (防御自保铁律); 登记当街内每次被指向都会报警
+      // v1.21 狐假虎威: 预警的点名属呈现层 — 发动者有替身时, 情报条目与日志都报替身 (内部记账仍是真身)
       if (target.streetDefense === 'warning') {
-        target.intel.push({ kind: 'warning', fromId: attackerId, skill: skillKey, street: this.street, stale: false });
-        this.log('⚠ 千术预警: ' + this.player(attackerId).name + ' 对你使用了「' + SKILLS[skillKey].name + '」(效果照常生效)', target.id);
+        const atk = this.player(attackerId);
+        const shownId = (atk && atk.impersonateId) ? atk.impersonateId : attackerId;
+        target.intel.push({ kind: 'warning', fromId: shownId, skill: skillKey, street: this.street, stale: false });
+        this.log('⚠ 千术预警: ' + this._presentName(atk) + ' 对你使用了「' + SKILLS[skillKey].name + '」(效果照常生效)', target.id);
       }
     }
     _doShuffle(pid) {
@@ -696,6 +875,7 @@
       shuffleArr(top, this.rand);
       this.deck.push(...top);
       p.skillsUsed['shuffle'] = true;
+      this._staleDeckIntel(); // v1.21 牌堆顶顺序已变, 窃得的牌序情报过期
       // 只通知使用者本人: 洗牌是秘密技能, 第三方不得从日志/动画得知有人洗过牌
       this.log('你使用了「控牌洗牌」: 牌堆顶3张已重排', pid);
     }
@@ -709,6 +889,7 @@
       this.deck.splice(this.deck.length - pos, 0, old);
       p.hole[slot] = this.deck.pop();
       p.skillsUsed['redraw'] = true;
+      this._staleDeckIntel(); // v1.21 旧牌插回牌堆中段, 窃得的牌序情报过期
       this._markStale(pid, slot);
       // v1.18 审计修复 BUG-B: 换底在 L1 结算, 同街的发功蒙眼在 L3 才落遮蔽 — 若本街有人对该牌位
       // 提交了蒙眼, 换入的新牌在本街视图里是遮蔽的, 换底日志绝不能写出牌面 (否则等于把牌告诉被蒙者)。
@@ -724,6 +905,106 @@
       if (t.streetDefense === 'decoy' && !t.defenseFired) { t.defenseFired = true; return true; }
       return false;
     }
+    /* v1.21 以静制动判定: 目标本街提交了 stillness 且未触发 -> 第一个指向其的干扰类
+     * 技能被无声抵消; 发动者身份被暗中记下 (街末只告知防御者本人, 见 _flushDefenseNotices),
+     * 发动者侧只得到一句不给原因的「落空了」。 */
+    _stillBlock(t, attackerId) {
+      if (t.streetDefense === 'stillness' && !t.defenseFired) {
+        t.defenseFired = true; t.defenseAttackerId = attackerId; return true;
+      }
+      return false;
+    }
+    /* v1.21 反间之计判定: 目标本街提交了 counterintel 且未触发 -> 第一个指向其的信息类
+     * 技能被无声截断 (侦查者只得到「一无所获」); 侦查者身份被暗中记下, 街末只告知芳子本人。 */
+    _counterintelIntercept(t, attackerId) {
+      if (t.streetDefense === 'counterintel' && !t.defenseFired) {
+        t.defenseFired = true; t.defenseAttackerId = attackerId; return true;
+      }
+      return false;
+    }
+    /* v1.21 牌序情报过期: 牌堆构成/顺序被改动后, 此前窃得的牌序情报全部作废
+     * (预言标记追踪的是牌本身、透视看的是当下下一张, 均不受此影响)。 */
+    _staleDeckIntel() {
+      for (const p of this.players) for (const it of p.intel) if (it.kind === 'stealseq' || it.kind === 'peeksneak') it.stale = true;
+    }
+    /* v1.21 第二批防御判定 (与 _stillBlock 并列, 口径各按技能描述):
+     * 抱头鼠窜: 第一个干扰被抵消, 发动者收到失败通知; 代价=防御者本街不可加注 (立即生效)。
+     * 死皮赖脸: 无声抵消 (发动者只知落空); 首次触发即武装本手干扰免疫并落代价 (本手禁主动)。
+     * scoundrelArmed 已武装者: 任何干扰直接无声无效, 不再需要本街提交死皮赖脸。 */
+    _fleeBlock(t, attackerId) {
+      if (t.streetDefense === 'flee' && !t.defenseFired) {
+        t.defenseFired = true;
+        t.noRaiseStreet = this.street; // 代价当街生效 (技能结算在下注之前, 时序干净)
+        return true;
+      }
+      return false;
+    }
+    _scoundrelBlock(t, attackerId) {
+      if (t.scoundrelArmed) return true; // 本手已武装: 干扰一律无声无效
+      if (t.streetDefense === 'scoundrel' && !t.defenseFired) {
+        t.defenseFired = true;
+        t.scoundrelArmed = true; // 自此本手内指向他的干扰全部无效
+        t.noActiveHand = true; // 代价: 自触发起本手内不能再使用任何主动技能
+        this.log('你的「死皮赖脸」已触发: 本手内指向你的干扰技能全部无效;代价:本手内你不能再使用任何主动技能', t.id);
+        return true;
+      }
+      return false;
+    }
+    /* v1.21 狐假虎威呈现名: 玩家发动了狐假虎威后, 一切「点出其身份的呈现」改报替身之名。
+     * 只用于呈现层 (公开公告/预警点名/防御街末告知/虚张揭晓); 引擎内部记账 (forgedBy/
+     * defenseAttackerId/观察清单等) 永远是真实身份, 绝不调用本函数。 */
+    _presentName(p) {
+      if (p && p.impersonateId) {
+        const s = this.player(p.impersonateId);
+        if (s) return s.name;
+      }
+      return p ? p.name : '某人';
+    }
+    /* v1.21 真假如梦: 目标本街提交了 swapdream 时, 按牌位读取其底牌要左右互换
+     * (返回 [右, 左] 的读取视图; 不动真实牌面)。结构情报不按牌位取数, 不经此函数。 */
+    _swapHole(t) {
+      if (t.streetDefense === 'swapdream' && t.hole.length >= 2) {
+        t.defenseFired = true; // 街末告知本人已触发 (不告知对方身份/技能名)
+        return [t.hole[1], t.hole[0]];
+      }
+      return t.hole;
+    }
+    /* v1.21 反客为主钩子: 在技能分发前调用 — 第一个指向侯赛因 (本街提交了 turnhost) 的
+     * 操控/干扰技能不被抵消, 但发动者身份被暗中记下, 且侯赛因本手内对他破防。
+     * 记账用真实身份; 街末告知侯赛因时走呈现名 (狐假虎威可顶替)。 */
+    _turnhostHook(x) {
+      const s = x.skill;
+      if (!s || !s.targetId) return;
+      const cls = SKILL_CLASS[s.type];
+      if (cls !== 'manip' && cls !== 'disrupt') return;
+      const t = this.player(s.targetId);
+      if (!t || t.folded || t.id === x.pid || t.streetDefense !== 'turnhost' || t.defenseFired) return;
+      t.defenseFired = true;
+      t.defenseAttackerId = x.pid;
+      t.turnhostPierceId = x.pid;
+    }
+    /* v1.21 反客为主破防包裹: 发动者本手内对已摸清的发动者出招时, 目标的本街防御登记
+     * 暂时摘除 (结算后恢复), 使其一切提交型防御 (护罩/娃娃/反间/意念/遁术/以静/抱头/
+     * 死皮赖脸/真假如梦等) 对这一招无效; 被动狗屎运不在防御登记内, 按设计稿裁定不受破防影响。
+     * 预处理阶段已被护罩/以静等挡下的梦境/催眠标记一并回滚并补挂 (那两个技能在 L3 只读标记)。 */
+    _pierceWrap(x) {
+      const p = this.player(x.pid);
+      if (!p || !p.turnhostPierceId) return null;
+      const s = x.skill;
+      const tids = [s.targetId, s.target2Id].filter(Boolean);
+      if (!tids.includes(p.turnhostPierceId)) return null;
+      const t = this.player(p.turnhostPierceId);
+      if (!t) return null;
+      const saved = t.streetDefense;
+      t.streetDefense = null;
+      // 预处理标记回滚: 催眠/梦雾曾被目标防御挡下 (_hypBlocked/_fogBlocked/_hypStilled/_fogStilled) -> 改判生效
+      if (this._hypBlocked && this._hypBlocked[x.pid] === t.id) { delete this._hypBlocked[x.pid]; t.hypnotizedBy = x.pid; t.hypnotizedStreet = this.street; this._hypApplied[x.pid] = true; }
+      if (this._hypStilled && this._hypStilled[x.pid] === t.id) { delete this._hypStilled[x.pid]; t.hypnotizedBy = x.pid; t.hypnotizedStreet = this.street; this._hypApplied[x.pid] = true; }
+      if (this._fogBlocked && this._fogBlocked[x.pid] === t.id) { delete this._fogBlocked[x.pid]; this._applyFogMark(x.pid, s); this._fogApplied[x.pid] = true; }
+      if (this._fogStilled && this._fogStilled[x.pid] === t.id) { delete this._fogStilled[x.pid]; this._applyFogMark(x.pid, s); this._fogApplied[x.pid] = true; }
+      let restored = false;
+      return () => { if (!restored) { restored = true; t.streetDefense = saved; } };
+    }
     _doListen(pid, skill) {
       const p = this.player(pid);
       let t = this.player(skill.targetId);
@@ -731,7 +1012,12 @@
       if (!t || t.folded || !t.hole[slot] || t.id === pid) return; // 目标失效: 不消耗
       t = this._luckChain(pid, t, 'listen'); // v1.9 狗屎运: 先改指, 再按新目标结算 (含其替身/预警判定)
       p.skillsUsed['listen'] = true;
-      const c = t.hole[slot];
+      const c = this._swapHole(t)[slot]; // v1.21 真假如梦: 目标提交了真假如梦时读到的是左右互换后的牌位
+      if (this._counterintelIntercept(t, pid)) {
+        // v1.21 反间之计: 无声截断, 侦查者只得到「一无所获」 (不入情报账, 与扑空无从分辨)
+        this.log('你用「听声辨点」探查 ' + t.name + ': 一无所获(什么也没探听到)', pid);
+        return;
+      }
       if (this._decoyIntercept(t)) {
         // 假情报: 随机错误点数; 日志与真结果逐字同构, 被侦查者此时不收到任何提示 (街末才私下知道娃娃触发)
         let fakeRank = c.rank;
@@ -742,7 +1028,10 @@
       }
       this._giveIntel(p, { kind: 'listen', targetId: t.id, slot: slot, rank: c.rank, street: this.street, stale: false }, null,
         '你用「听声辨点」得知: ' + t.name + ' 的一张底牌点数是 ' + rankStr(c.rank) + '(花色未知)');
-      this.log(p.name + ' 对你使用了「听声辨点」!', t.id);
+      // 2026-12-05 用户口径 (取代 v0.2/v0.3/v0.4 的「被侦查立刻收到含技能名提示」旧设计):
+      // 情报类技能暗中进行, 目标默认不收到任何通知/日志/特效; 只有目标本街提交了
+      // 感知型防御时才按该防御自身描述感知 — 听声此处只保留千术预警通道 (_triggerWarning,
+      // 其 desc 明说获知发动者+技能名)。原无条件通知日志已删除。
       this._triggerWarning(t, pid, 'listen');
     }
     _doPeek(pid) {
@@ -760,12 +1049,13 @@
         this.log('「魔术换景」失败: 尚无可换的公共牌(不消耗技能)', pid); return;
       }
       p.skillsUsed['boardswap'] = true;
+      this._staleDeckIntel(); // v1.21 牌堆顶被抽走, 窃得的牌序情报过期
       const old = this.board[idx];
       const nw = this.deck.pop();
       this.discard.push(old);
       this.board[idx] = nw;
       // 公开表演: 日志只涉及公共牌本身, 不涉及任何人底牌
-      this.publicLog(p.name + ' 表演「魔术换景」: 公共牌 ' + cardStr(old) + ' 被换下,新公共牌是 ' + cardStr(nw));
+      this.publicLog(this._presentName(p) + ' 表演「魔术换景」: 公共牌 ' + cardStr(old) + ' 被换下,新公共牌是 ' + cardStr(nw));
     }
     _doProphecy(pid, skill) {
       const p = this.player(pid);
@@ -788,7 +1078,11 @@
       if (!t || t.folded || !t.hole[slot] || t.id === pid) return; // 目标失效: 不消耗
       t = this._luckChain(pid, t, 'markeye'); // v1.9 狗屎运改指 (施术者无从察觉, 反馈口径不变)
       p.skillsUsed['markeye'] = true;
-      const c = t.hole[slot];
+      const c = this._swapHole(t)[slot]; // v1.21 真假如梦: 左右互换后读取
+      if (this._counterintelIntercept(t, pid)) {
+        this.log('你用「记号眼」探查 ' + t.name + ': 一无所获(看不出任何记号)', pid);
+        return;
+      }
       if (this._decoyIntercept(t)) {
         let fakeSuit = c.suit;
         while (fakeSuit === c.suit) fakeSuit = SUITS[Math.floor(this.rand() * 4)];
@@ -796,7 +1090,7 @@
           '你用「记号眼」得知: ' + t.name + ' 的一张底牌花色是 ' + SUIT_CN[fakeSuit] + '(点数未知)');
         return;
       }
-      // 记号眼无声无息: 被看者不收到任何提示 (与听声辨点的明示形成差异); 千术预警仍会按其自身规则报警
+      // 记号眼无声无息: 被看者不收到任何提示 (2026-12-05 起全部情报类技能统一此口径); 千术预警仍会按其自身规则报警
       this._giveIntel(p, { kind: 'markeye', targetId: t.id, slot: slot, suit: c.suit, street: this.street, stale: false }, null,
         '你用「记号眼」得知: ' + t.name + ' 的一张底牌花色是 ' + SUIT_CN[c.suit] + '(点数未知)');
       this._triggerWarning(t, pid, 'markeye');
@@ -807,6 +1101,10 @@
       if (!t || t.folded || t.id === pid) return; // 目标失效: 不消耗
       t = this._luckChain(pid, t, 'observe'); // v1.9 狗屎运改指: 观察到的将是新目标的技能清单
       p.skillsUsed['observe'] = true;
+      if (this._counterintelIntercept(t, pid)) {
+        this.log('你用「观察入微」探查 ' + t.name + ': 一无所获(看不出任何端倪)', pid);
+        return;
+      }
       if (this._decoyIntercept(t)) {
         this._giveIntel(p, { kind: 'observe', targetId: t.id, skills: [], street: this.street, stale: false }, null,
           '你用「观察入微」得知: ' + t.name + ' 本手至今尚未使用任何技能');
@@ -816,6 +1114,190 @@
       this._giveIntel(p, { kind: 'observe', targetId: t.id, skills: list.slice(), street: this.street, stale: false }, null,
         '你用「观察入微」得知: ' + t.name + ' 本手已用技能: ' + (list.length ? list.map(k => SKILLS[k].name).join('、') : '暂无'));
       this._triggerWarning(t, pid, 'observe');
+    }
+    /* ---------- v1.21 新角色技能 ---------- */
+    // 狙击标记: 定位一张牌当前在哪里 (公共牌/某人底牌/弃牌堆/牌堆顶或牌堆中), 返回描述与牌对象
+    _locateCard(uid) {
+      const bi = this.board.findIndex(c => c.uid === uid);
+      if (bi >= 0) return { desc: '公共牌', card: this.board[bi] };
+      for (const q of this.players) {
+        const hi = q.hole.findIndex(c => c.uid === uid);
+        if (hi >= 0) return { desc: q.name + ' 的底牌', card: q.hole[hi] };
+      }
+      const di = this.discard.findIndex(c => c.uid === uid);
+      if (di >= 0) return { desc: '弃牌堆', card: this.discard[di] };
+      const ki = this.deck.findIndex(c => c.uid === uid);
+      if (ki >= 0) return { desc: ki === this.deck.length - 1 ? '牌堆顶' : '牌堆中', card: this.deck[ki] };
+      return { desc: '未知', card: null };
+    }
+    _doSnipe(pid, skill) {
+      const p = this.player(pid);
+      let card = null;
+      if (skill.cardUid != null) {
+        card = this.board.find(c => c.uid === skill.cardUid) || p.hole.find(c => c.uid === skill.cardUid) || null;
+      } else if (skill.boardIdx != null && this.board[skill.boardIdx | 0]) card = this.board[skill.boardIdx | 0];
+      else if (skill.slot != null && p.hole[skill.slot | 0]) card = p.hole[skill.slot | 0];
+      if (!card) { this.log('「狙击标记」失败: 只能标记已发公共牌或自己的底牌(不消耗技能)', pid); return; }
+      p.skillsUsed['snipe'] = true;
+      p.snipeMark = { uid: card.uid, cardId: card.id, loc: this._locateCard(card.uid).desc, forgedWarned: false };
+      // 暗中进行: 只有海棠本人有日志; 任何其他玩家的视图/日志/特效零痕迹
+      this.log('你用「狙击标记」暗中标记了 ' + cardStr(card) + ': 本手内它的流向都会私下通知你', pid);
+    }
+    /* 狙击流向核查: 在技能结算完毕与新公共牌发出后调用 — 只报告净变化 (去向变了/
+     * 被造牌改写/场上出现伪造同名牌), 逐次移动不刷屏。直投不入延迟队列: 它是事件
+     * 通知而非当街信息技能的结果 (与耳听八方直投同类), 不受梦境干扰延迟。 */
+    _checkSnipeMarks() {
+      for (const h of this.players) {
+        if (h.role !== 'haitang' || !h.snipeMark || h.folded) continue;
+        const m = h.snipeMark;
+        const loc = this._locateCard(m.uid);
+        if (!loc.card) continue;
+        if (loc.card.id !== m.cardId) { // 标记的牌本身被搓牌改写
+          this.log('🎯 狙击标记: 你标记的 ' + m.cardId + ' 已被造牌改写为 ' + cardStr(loc.card) + '(现位于' + loc.desc + ')', h.id);
+          h.intel.push({ kind: 'snipe', cardId: loc.card.id, loc: loc.desc, note: '被造牌改写', street: this.street, stale: false });
+          m.cardId = loc.card.id; m.loc = loc.desc;
+          continue;
+        }
+        if (loc.desc !== m.loc) {
+          this.log('🎯 狙击标记: 你标记的 ' + cardStr(loc.card) + ' 现在位于' + loc.desc, h.id);
+          h.intel.push({ kind: 'snipe', cardId: loc.card.id, loc: loc.desc, street: this.street, stale: false });
+          m.loc = loc.desc;
+        }
+        if (!m.forgedWarned) { // 场上出现伪造的同名牌 (另一 uid、同 id、带造牌标记)
+          const scan = [...this.board, ...this.discard, ...this.deck];
+          for (const q of this.players) scan.push(...q.hole);
+          if (scan.some(c => c.uid !== m.uid && c.id === m.cardId && c.forgedBy)) {
+            m.forgedWarned = true;
+            this.log('🎯 狙击标记: 场上出现了一张伪造的 ' + m.cardId + '(有人造牌复制了它)', h.id);
+            h.intel.push({ kind: 'snipe', cardId: m.cardId, loc: '场上出现伪造同名牌', street: this.street, stale: false });
+          }
+        }
+      }
+    }
+    _doIntuition(pid, skill) {
+      const p = this.player(pid);
+      let t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid || t.hole.length < 2) return; // 目标失效: 不消耗
+      t = this._luckChain(pid, t, 'intuition'); // 狗屎运改指: 感应到的将是新目标的结构
+      p.skillsUsed['intuition'] = true;
+      const structOf = tt => ({ pair: tt.hole[0].rank === tt.hole[1].rank, suited: tt.hole[0].suit === tt.hole[1].suit, ace: tt.hole.some(c => c.rank === 14) });
+      const fmt = s => (s.pair ? '成对' : '不成对') + '、' + (s.suited ? '同花' : '不同花') + '、' + (s.ace ? '含 A' : '不含 A');
+      if (this._counterintelIntercept(t, pid)) {
+        // 反间之计: 返回一组全否结构 — 与「真的是散牌杂花无 A」无从分辨 (经 _giveIntel 正常入账, 雾延迟口径一致)
+        const blank = { pair: false, suited: false, ace: false };
+        this._giveIntel(p, { kind: 'intuition', targetId: t.id, pair: false, suited: false, ace: false, street: this.street, stale: false }, null,
+          '你用「直觉感应」感应 ' + t.name + ' 的底牌结构: ' + fmt(blank));
+        return;
+      }
+      if (this._decoyIntercept(t)) {
+        // 替身娃娃假结构: 随机三元组, 与真实结构至少一项不同; 文案与真结果逐字同构
+        const real = structOf(t);
+        let fake = real;
+        while (fake.pair === real.pair && fake.suited === real.suited && fake.ace === real.ace)
+          fake = { pair: this.rand() < 0.25, suited: this.rand() < 0.35, ace: this.rand() < 0.3 };
+        this._giveIntel(p, { kind: 'intuition', targetId: t.id, pair: fake.pair, suited: fake.suited, ace: fake.ace, street: this.street, stale: false }, null,
+          '你用「直觉感应」感应 ' + t.name + ' 的底牌结构: ' + fmt(fake));
+        return;
+      }
+      const s = structOf(t);
+      // 信息纪律: 只有结构三布尔进情报与日志, 被感应者的任何具体牌面绝不出现在任何视图/日志里
+      this._giveIntel(p, { kind: 'intuition', targetId: t.id, pair: s.pair, suited: s.suited, ace: s.ace, street: this.street, stale: false }, null,
+        '你用「直觉感应」感应 ' + t.name + ' 的底牌结构: ' + fmt(s));
+      this._triggerWarning(t, pid, 'intuition');
+    }
+    _doStealseq(pid) {
+      const p = this.player(pid);
+      const cards = [];
+      for (let i = 1; i <= 3; i++) { const c = this.deck[this.deck.length - i]; if (c) cards.push(c); }
+      if (!cards.length) return; // 牌堆已空: 不消耗
+      p.skillsUsed['stealseq'] = true;
+      // 牌面与顺序仅自己可见; 三张牌同时入已知牌账 (证据回查口径与透视/预言一致)
+      this._giveIntel(p, { kind: 'stealseq', cards: cards.map(c => c.id), cardStrs: cards.map(cardStr), boardLen: this.board.length, street: this.street, stale: false },
+        cards.map(c => ({ uid: c.uid, cardId: c.id })),
+        '你用「窃取牌序」看清了牌堆顶部三张(自顶向下): ' + cards.map(cardStr).join('、'));
+    }
+    _doForceplay(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid) { this.log('「枪口逼牌」失败: 目标失效(不消耗技能)', pid); return; }
+      if (t.streetDefense === 'aegis') { // 护罩挡干扰: 消费, 目标无恙
+        t.defenseFired = true; p.skillsUsed['forceplay'] = true;
+        this.log('你的「枪口逼牌」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { // 以静制动: 无声抵消
+        p.skillsUsed['forceplay'] = true;
+        this.log('你的「枪口逼牌」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._fleeBlock(t, pid)) { // 抱头鼠窜: 抵消 (被挡时不公开点名)
+        p.skillsUsed['forceplay'] = true;
+        this.log('你的「枪口逼牌」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._scoundrelBlock(t, pid)) { // 死皮赖脸: 无声抵消
+        p.skillsUsed['forceplay'] = true;
+        this.log('你的「枪口逼牌」落空了(未能生效)', pid);
+        return;
+      }
+      p.skillsUsed['forceplay'] = true;
+      t.pendingReveal = { byId: pid, street: this.street };
+      // 枪口逼牌是公开施压: 全桌可见谁逼谁亮牌 (亮哪一张由目标自选, 见 submitReveal)
+      this.publicLog(this._presentName(p) + ' 用「枪口逼牌」指向 ' + t.name + ': ' + t.name + ' 须在本街行动时当众亮出一张底牌');
+      this._triggerWarning(t, pid, 'forceplay');
+    }
+    _doSoftpower(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid) { this.log('「以柔克刚」失败: 目标失效(不消耗技能)', pid); return; }
+      if (t.streetDefense === 'aegis') {
+        t.defenseFired = true; p.skillsUsed['softpower'] = true;
+        this.log('你的「以柔克刚」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) {
+        p.skillsUsed['softpower'] = true;
+        this.log('你的「以柔克刚」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._fleeBlock(t, pid)) {
+        p.skillsUsed['softpower'] = true;
+        this.log('你的「以柔克刚」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._scoundrelBlock(t, pid)) {
+        p.skillsUsed['softpower'] = true;
+        this.log('你的「以柔克刚」落空了(未能生效)', pid);
+        return;
+      }
+      p.skillsUsed['softpower'] = true;
+      t.noRaiseStreet = this.street; // 作用于下注行为本身: submitAction 的 raise/超额 allin 在本街被拒
+      this.log('你用「以柔克刚」压住了 ' + t.name + ': 他本街不能加注', pid);
+      // 目标只知自己不可加注, 不知是谁所为; 第三方无任何提示
+      this.log('你感到一股柔劲压住了攻势: 本街你不能加注(只能过牌、跟注或弃牌),但不知是谁所为', t.id);
+      this._triggerWarning(t, pid, 'softpower');
+    }
+    _doTransplant(pid, skill) {
+      const p = this.player(pid);
+      const slot = skill.slot | 0, bi = skill.boardIdx | 0;
+      if (!this.board.length || !this.board[bi] || !p.hole[slot]) {
+        this.log('「移花接木」失败: 尚无可换的公共牌(不消耗技能)', pid); return;
+      }
+      const myKey = pid + ':' + slot;
+      if (this.streetLocks.has(myKey)) {
+        this.log('「移花接木」失败: 牌位已被锁定(不消耗技能)', pid); return;
+      }
+      /* 交换的双方是「自己的底牌」与「公共牌」— 目标不是任何玩家, 故按防御自保铁律,
+       * 没有任何个人防御 (意念对抗/以身挡牌/障眼遁术/将计就计/死亡凝视) 对它生效;
+       * 牌对象整体互换, forgedBy 等标记随牌走, 证据系统在 L6 按新台面照常核查。 */
+      p.skillsUsed['transplant'] = true;
+      const mine = p.hole[slot], pub = this.board[bi];
+      p.hole[slot] = pub; this.board[bi] = mine;
+      if (p.fakeHole) p.fakeHole[slot] = { uid: pub.uid, rank: pub.rank, suit: pub.suit, id: pub.id };
+      this.streetLocks.add(myKey);
+      this._markStale(pid, slot);
+      // 只有芳子本人有日志 (且走蒙眼遮蔽文案); 全桌看到的只是公共牌「本来如此」, 无任何公开痕迹
+      this.log('你用「移花接木」暗中将一张底牌与公共牌交换: 你现在的底牌是 ' + this._swapGainText(p, slot, p.hole[slot]), pid);
     }
     _doDreamfog(pid, skill) {
       const p = this.player(pid);
@@ -828,6 +1310,21 @@
         p.skillsUsed['dreamfog'] = true;
         if (bt) bt.defenseFired = true;
         this.log('你的「梦境干扰」被 ' + (bt ? bt.name : '对方') + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._fogStilled && this._fogStilled[pid]) { // v1.21 以静制动: 标记层已无声截断, 发动者只知落空
+        p.skillsUsed['dreamfog'] = true;
+        this.log('你的「梦境干扰」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._fogFlee && this._fogFlee[pid]) { // v1.21 抱头鼠窜: 抵消, 发动者收到失败通知
+        p.skillsUsed['dreamfog'] = true;
+        this.log('你的「梦境干扰」被对方的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._fogScoundrel && this._fogScoundrel[pid]) { // v1.21 死皮赖脸: 无声抵消, 发动者只知落空
+        p.skillsUsed['dreamfog'] = true;
+        this.log('你的「梦境干扰」落空了(未能生效)', pid);
         return;
       }
       if (!t || t.folded || t.id === pid || !this._fogApplied || !this._fogApplied[pid]) {
@@ -854,18 +1351,43 @@
         this.log('你的「飞针封穴」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
         return;
       }
+      if (this._stillBlock(t, pid)) { // v1.21 以静制动: 无声抵消 (被挡时不公开, 发动者只知落空)
+        p.skillsUsed['seal'] = true;
+        this.log('你的「飞针封穴」落空了(未能生效)', pid);
+        return;
+      }
+      if (this._fleeBlock(t, pid)) { // v1.21 抱头鼠窜 (被挡时不公开)
+        p.skillsUsed['seal'] = true;
+        this.log('你的「飞针封穴」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._scoundrelBlock(t, pid)) { // v1.21 死皮赖脸: 无声抵消 (被挡时不公开)
+        p.skillsUsed['seal'] = true;
+        this.log('你的「飞针封穴」落空了(未能生效)', pid);
+        return;
+      }
       p.skillsUsed['seal'] = true;
       t.sealed[key] = true;
       // 公开威慑: 全桌可见谁封了谁的哪个技能
-      this.publicLog(p.name + ' 用「飞针封穴」封印了 ' + t.name + ' 的「' + SKILLS[key].name + '」(本手内不可用)');
+      this.publicLog(this._presentName(p) + ' 用「飞针封穴」封印了 ' + t.name + ' 的「' + SKILLS[key].name + '」(本手内不可用)');
     }
     _doDeathstare(pid, skill) {
       const p = this.player(pid);
       const t = this.player(skill.targetId);
       if (!t || t.folded || t.id === pid) { this.log('「死亡凝视」失败: 目标失效(不消耗技能)', pid); return; }
+      if (this._fleeBlock(t, pid)) { // v1.21 抱头鼠窜: 抵消 (被挡时不公开)
+        p.skillsUsed['deathstare'] = true;
+        this.log('你的「死亡凝视」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
+        return;
+      }
+      if (this._scoundrelBlock(t, pid)) { // v1.21 死皮赖脸: 无声抵消 (被挡时不公开)
+        p.skillsUsed['deathstare'] = true;
+        this.log('你的「死亡凝视」落空了(未能生效)', pid);
+        return;
+      }
       p.skillsUsed['deathstare'] = true;
       t.staredBy[pid] = true;
-      this.publicLog(p.name + ' 对 ' + t.name + ' 使出「死亡凝视」: 本街内 ' + t.name + ' 指向 ' + p.name + ' 的操控技能将自动落空');
+      this.publicLog(this._presentName(p) + ' 对 ' + t.name + ' 使出「死亡凝视」: 本街内 ' + t.name + ' 指向 ' + this._presentName(p) + ' 的操控技能将自动落空');
     }
     // 死亡凝视判定: 标记记在被凝视者 (攻击者) 身上, 键为凝视者 (目标) — 攻击者本街被目标凝视过 -> 其指向目标的操控落空 (已消耗)
     _staredBlock(attackerId, target, skillKey) {
@@ -878,6 +1400,211 @@
       }
       return false;
     }
+    /* ---------- v1.21 第二批新角色技能 ---------- */
+    // 一眼穿心: 对手两张底牌中点数较高一张的完整牌面 (由牌定, 不可自选; 同点取先手位)
+    _doPierce(pid, skill) {
+      const p = this.player(pid);
+      let t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid || t.hole.length < 2) return; // 目标失效: 不消耗
+      t = this._luckChain(pid, t, 'pierce'); // 狗屎运改指: 穿到的将是新目标的大牌
+      p.skillsUsed['pierce'] = true;
+      const slot = t.hole[1].rank > t.hole[0].rank ? 1 : 0;
+      const c = t.hole[slot];
+      if (this._counterintelIntercept(t, pid)) {
+        this.log('你用「一眼穿心」探查 ' + t.name + ': 一无所获(什么也没看穿)', pid);
+        return;
+      }
+      if (this._decoyIntercept(t)) {
+        // 替身娃娃假情报: 一张与真实大牌不同的完整假牌面; 文案与真结果逐字同构
+        let fake = null;
+        while (!fake || (fake.rank === c.rank && fake.suit === c.suit))
+          fake = { rank: 2 + Math.floor(this.rand() * 13), suit: SUITS[Math.floor(this.rand() * 4)] };
+        this._giveIntel(p, { kind: 'pierce', targetId: t.id, slot: slot, rank: fake.rank, suit: fake.suit, card: rankStr(fake.rank) + SUIT_CN[fake.suit], street: this.street, stale: false }, null,
+          '你用「一眼穿心」看穿 ' + t.name + ' 的大牌: ' + rankStr(fake.rank) + SUIT_CN[fake.suit]);
+        return;
+      }
+      // 真假如梦对穿心天然无效: 取的是两张中较大者, 左右互换不改变结果 (全是真数据)
+      this._giveIntel(p, { kind: 'pierce', targetId: t.id, slot: slot, rank: c.rank, suit: c.suit, card: cardStr(c), street: this.street, stale: false },
+        { uid: c.uid, cardId: c.id },
+        '你用「一眼穿心」看穿 ' + t.name + ' 的大牌: ' + cardStr(c));
+      this._triggerWarning(t, pid, 'pierce');
+    }
+    // 赶尽杀绝: 公开禁止弃牌 (干扰链: 护罩/以静/抱头/死皮赖脸)
+    _doRuthless(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid) { this.log('「赶尽杀绝」失败: 目标失效(不消耗技能)', pid); return; }
+      if (t.streetDefense === 'aegis') {
+        t.defenseFired = true; p.skillsUsed['ruthless'] = true;
+        this.log('你的「赶尽杀绝」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { p.skillsUsed['ruthless'] = true; this.log('你的「赶尽杀绝」落空了(未能生效)', pid); return; }
+      if (this._fleeBlock(t, pid)) { p.skillsUsed['ruthless'] = true; this.log('你的「赶尽杀绝」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid); return; }
+      if (this._scoundrelBlock(t, pid)) { p.skillsUsed['ruthless'] = true; this.log('你的「赶尽杀绝」落空了(未能生效)', pid); return; }
+      p.skillsUsed['ruthless'] = true;
+      t.noFoldStreet = this.street; // 作用于下注行为: submitAction 的 fold 在本街被拒
+      // 公开放话: 公告走呈现名 (狐假虎威可顶替); 被点名者明知是谁在逼他 (呈现口径)
+      this.publicLog(this._presentName(p) + ' 放话「赶尽杀绝」: ' + t.name + ' 本街不许弃牌,只能跟到底或把筹码留下!');
+      this._triggerWarning(t, pid, 'ruthless');
+    }
+    // 狐假虎威: 只登记替身 (本手持续); 效果在各呈现点经 _presentName/_triggerWarning 生效, 内部记账不动
+    _doImpersonate(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid) { this.log('「狐假虎威」失败: 替身失效(不消耗技能)', pid); return; }
+      p.skillsUsed['impersonate'] = true;
+      p.impersonateId = t.id;
+      this.log('你用「狐假虎威」借用了 ' + t.name + ' 的名头: 本手内你用技能时,一切点名都只会报出 ' + t.name + '(替身不会收到任何提示)', pid);
+    }
+    // 虚张声势: 只登记本街标记; 金额呈现造假在 submitAction/getView 呈现层完成, 真实账目一分不动
+    _doBluffbet(pid, skill) {
+      const p = this.player(pid);
+      p.skillsUsed['bluffbet'] = true;
+      p.bluffStreet = this.street;
+      p.bluffRaised = false;
+      p.bluffShownBet = p.streetBet;
+      this.log('你用「虚张声势」: 本街你的加注在别人眼中会显示为两倍(本街若没有加注则落空)', pid);
+    }
+    // 请君入瓮: 暗中设局 (干扰链在设局街判定); 触发判定在下一街结算后 (_checkTraps)
+    _doTrap(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      if (!t || t.folded || t.id === pid) { this.log('「请君入瓮」失败: 目标失效(不消耗技能)', pid); return; }
+      if (t.streetDefense === 'aegis') {
+        t.defenseFired = true; p.skillsUsed['trap'] = true;
+        this.log('你的「请君入瓮」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { p.skillsUsed['trap'] = true; this.log('你的「请君入瓮」落空了(未能生效)', pid); return; }
+      if (this._fleeBlock(t, pid)) { p.skillsUsed['trap'] = true; this.log('你的「请君入瓮」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid); return; }
+      if (this._scoundrelBlock(t, pid)) { p.skillsUsed['trap'] = true; this.log('你的「请君入瓮」落空了(未能生效)', pid); return; }
+      p.skillsUsed['trap'] = true;
+      t.trapBy = pid; t.trapStreet = this.street;
+      this.log('你用「请君入瓮」暗中给 ' + t.name + ' 设下了陷阱: 若他下一街发动主动技能,其一张底牌将被当众亮出', pid);
+      this._triggerWarning(t, pid, 'trap');
+    }
+    // 请君入瓮触发核查: 在陷阱街的下一街技能结算完毕后调用 (见 _resolveSkills 尾部)
+    _checkTraps() {
+      for (const q of this.players) {
+        if (q.trapBy == null || q.trapStreet !== this.street - 1) continue;
+        const by = q.trapBy;
+        q.trapBy = null; q.trapStreet = -1;
+        if (q.folded || !q.hole.length) continue;
+        const usedKey = q.streetSkillUsed;
+        if (!usedKey || !SKILLS[usedKey] || SKILLS[usedKey].kind !== 'active') continue; // 没发动主动技能: 陷阱落空, 无声消散
+        const slot = Math.floor(this.rand() * q.hole.length);
+        const c = q.hole[slot];
+        q.revealedUids[c.uid] = true;
+        // 系统公开: 全桌可见 (亮牌走与枪口逼牌同一公开通道, 证据在 L6 统一刷新)
+        this.publicLog('🪤 「请君入瓮」触发: ' + q.name + ' 本街发动技能,踩中了暗局——他的一张底牌被当众亮出: ' + cardStr(c));
+        const setter = this.player(by);
+        if (setter) this.log('你设下的「请君入瓮」陷阱触发了: ' + q.name + ' 的一张底牌已被亮出', by);
+      }
+    }
+    // 暗度陈仓: 牌堆顶一张沉底, 连自己都不看
+    _doFerrypath(pid) {
+      const p = this.player(pid);
+      if (!this.deck.length) return;
+      p.skillsUsed['ferrypath'] = true;
+      const c = this.deck.pop();
+      this.deck.unshift(c);
+      this._staleDeckIntel(); // 牌序已变, 此前窃得的牌序情报过期
+      this.log('你用「暗度陈仓」把牌堆顶的一张牌沉到了堆底(你也不知道它是什么)', pid);
+    }
+    // 小偷小摸: 看顶两张, 可对调 (先动手再投递情报 — 投递的是动手之后的真实牌序)
+    _doPeeksneak(pid, skill) {
+      const p = this.player(pid);
+      if (!this.deck.length) { this.log('「小偷小摸」失败: 牌堆已空(不消耗技能)', pid); return; }
+      p.skillsUsed['peeksneak'] = true;
+      const n = this.deck.length;
+      let swapped = false;
+      if (skill.swap && n >= 2) {
+        const tmp = this.deck[n - 1]; this.deck[n - 1] = this.deck[n - 2]; this.deck[n - 2] = tmp;
+        swapped = true;
+        this._staleDeckIntel(); // 牌序被动过: 他人此前窃得的牌序过期 (自己的情报在动手之后投递, 不受影响)
+      }
+      const top2 = this.deck.slice(-2).reverse(); // [下一张, 再下一张]
+      this._giveIntel(p, { kind: 'peeksneak', cards: top2.map(c => ({ cardId: c.id, card: cardStr(c) })), swapped: swapped, boardLen: this.board.length, street: this.street, stale: false },
+        top2.map(c => ({ uid: c.uid, cardId: c.id })),
+        '你用「小偷小摸」看了牌堆顶两张: ' + top2.map(cardStr).join('、') + (swapped ? '(你已悄悄对调了它们的顺序)' : ''));
+    }
+    // 烂牌翻身: 自己一张底牌与弃牌堆随机一张对换 (物理定位容器后真交换; 造牌标记随牌走)
+    _doScrapflip(pid, skill) {
+      const p = this.player(pid);
+      const slot = skill.slot | 0;
+      if (!p.hole[slot]) return;
+      const pool = this._discardPool();
+      if (!pool.length) { this.log('「烂牌翻身」失败: 弃牌堆为空(不消耗技能)', pid); return; }
+      const drawn = pool[Math.floor(this.rand() * pool.length)];
+      // 物理定位 drawn 的容器: discard 数组, 或某位已弃牌玩家的底牌位
+      let holder = null, holderSlot = -1;
+      const di = this.discard.findIndex(c => c.uid === drawn.uid);
+      if (di >= 0) { this.discard[di] = p.hole[slot]; }
+      else {
+        for (const q of this.players) {
+          if (!q.folded) continue;
+          const hi = q.hole.findIndex(c => c.uid === drawn.uid);
+          if (hi >= 0) { holder = q; holderSlot = hi; break; }
+        }
+        if (!holder) { this.log('「烂牌翻身」失败: 弃牌堆状态异常(不消耗技能)', pid); return; }
+        holder.hole[holderSlot] = p.hole[slot];
+      }
+      p.hole[slot] = drawn;
+      p.skillsUsed['scrapflip'] = true;
+      this._markStale(pid, slot);
+      this.log('你用「烂牌翻身」把一张底牌扔回弃牌堆,闭眼捞回了 ' + cardStr(drawn) + (drawn.forgedBy ? '(这张牌带着造牌责任标记,标记随牌——日后重复被他人掌握,造牌者照常被判罚)' : ''), pid);
+    }
+    // 雾里看花: 只在目标的视图层换一张公共牌的脸 (真实牌面与结算一分不动)
+    _doFogview(pid, skill) {
+      const p = this.player(pid);
+      const t = this.player(skill.targetId);
+      const bi = skill.boardIdx | 0;
+      const fakeRank = skill.fakeRank | 0, fakeSuit = skill.fakeSuit;
+      if (!t || t.folded || t.id === pid || !this.board.length || !this.board[bi] || fakeRank < 2 || fakeRank > 14 || !SUITS.includes(fakeSuit)) {
+        this.log('「雾里看花」失败: 目标或牌面无效(不消耗技能)', pid); return;
+      }
+      if (t.streetDefense === 'aegis') {
+        t.defenseFired = true; p.skillsUsed['fogview'] = true;
+        this.log('你的「雾里看花」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { p.skillsUsed['fogview'] = true; this.log('你的「雾里看花」落空了(未能生效)', pid); return; }
+      if (this._fleeBlock(t, pid)) { p.skillsUsed['fogview'] = true; this.log('你的「雾里看花」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid); return; }
+      if (this._scoundrelBlock(t, pid)) { p.skillsUsed['fogview'] = true; this.log('你的「雾里看花」落空了(未能生效)', pid); return; }
+      p.skillsUsed['fogview'] = true;
+      t.viewFog = { street: this.street, uid: this.board[bi].uid, rank: fakeRank, suit: fakeSuit };
+      this.log('你用「雾里看花」: 本街内 ' + t.name + ' 眼中的公共牌 ' + cardStr(this.board[bi]) + ' 会看起来像 ' + rankStr(fakeRank) + SUIT_CN[fakeSuit] + '(只有他一个人被蒙在鼓里)', pid);
+      this._triggerWarning(t, pid, 'fogview');
+    }
+    // 心有灵犀: 某点数在牌堆中的存量与前/中/后段分布 (不涉及任何具体牌面)
+    _doResonance(pid, skill) {
+      const p = this.player(pid);
+      const bi = skill.boardIdx | 0;
+      if (!this.board.length || !this.board[bi]) { this.log('「心有灵犀」失败: 尚无公共牌(不消耗技能)', pid); return; }
+      p.skillsUsed['resonance'] = true;
+      const rank = this.board[bi].rank;
+      const n = this.deck.length;
+      const seg = [0, 0, 0];
+      let count = 0;
+      for (let i = 0; i < n; i++) {
+        if (this.deck[i].rank !== rank) continue;
+        count++;
+        const fromTop = n - 1 - i; // 0 = 牌堆顶 (下一张)
+        seg[Math.min(2, Math.floor(fromTop / Math.max(1, Math.ceil(n / 3))))]++;
+      }
+      this._giveIntel(p, { kind: 'resonance', rank: rank, count: count, seg: seg, street: this.street, stale: false }, null,
+        '你用「心有灵犀」感应: 牌堆里还剩 ' + count + ' 张' + rankStr(rank) + '(前段 ' + seg[0] + ' 张、中段 ' + seg[1] + ' 张、后段 ' + seg[2] + ' 张)');
+    }
+    // 虚张声势街末揭晓: 本街下注结束时向全桌公开真实下注额 (揭晓公告走呈现名)
+    _revealBluffs() {
+      for (const p of this.players) {
+        if (p.bluffStreet !== this.street || !p.bluffRaised) continue;
+        this.publicLog('💬 「虚张声势」揭晓: ' + this._presentName(p) + ' 本街实际下注为 ' + this.fmt(p.streetBet) + ',并非众人所见的 ' + this.fmt(p.bluffShownBet));
+        p.bluffRaised = false;
+      }
+      this.bluffBetPid = null;
+    }
     _doForge(pid, skill) {
       const p = this.player(pid);
       const slot = skill.slot | 0;
@@ -889,6 +1616,15 @@
       p.skillsUsed['forge'] = true;
       this._markStale(pid, slot);
       this.log('你用「搓牌变牌」把一张底牌改成了 ' + cardStr(c) + '(责任标记已生成,摊牌重复将被判负)', pid);
+      // v1.21 杀手直觉 (海棠被动): 在局的每名海棠每街至多收到一次匿名警示 —
+      // 只知「有人造牌」, 不知是谁/造了什么; 直投不入延迟队列 (不受梦境干扰延迟, 见技能描述)
+      for (const q of this.players) {
+        if (q.role === 'haitang' && !q.folded && q.id !== pid && q.killerStreet !== this.street) {
+          q.killerStreet = this.street;
+          q.intel.push({ kind: 'killerinstinct', street: this.street, stale: false });
+          this.log('🔪 你的「杀手直觉」察觉到: 本街有人造牌(不知是谁、造了什么牌)', q.id);
+        }
+      }
     }
     // v1.9 换牌结果文案: 收牌方该牌位正被发功蒙眼遮蔽时, 文案不得出现牌面 (否则等于把牌告诉他);
     // 真实成功与暗中反制假反馈在同一遮蔽情形下仍走同一出口, 逐字同构。
@@ -921,6 +1657,13 @@
         this.log('你用「意念对抗」抵消了 ' + p.name + ' 的「瞬间换牌」', t.id);
         return;
       }
+      if (def === 'vindictive' && !t.defenseFired) {
+        // v1.21 睚眦必报: 抵消操控 + 暗中记下发动者 (街末才告知防御者身份, 此刻不点名)
+        t.defenseFired = true; t.defenseAttackerId = pid; p.skillsUsed['swap'] = true;
+        this.log('你的「瞬间换牌」被 ' + t.name + ' 的「睚眦必报」抵消了!', pid);
+        this.log('你用「睚眦必报」抵消了一次指向你的操控(发动者身份将在街末私下告知你)', t.id);
+        return;
+      }
       if (def === 'bodyshield' && !t.defenseFired) {
         // 以身挡牌: 抵消 + 反锁 — 攻击者本手内不能再指向龙五使用任何技能 (提交校验层拒绝, 见 submitSkill)
         t.defenseFired = true; p.skillsUsed['swap'] = true;
@@ -937,6 +1680,7 @@
         const pos = 1 + Math.floor(this.rand() * this.deck.length); // 自己的牌进牌堆 (不放回最顶, 避免立刻被发回)
         this.deck.splice(this.deck.length - pos, 0, myCard);
         p.hole[mySlot] = topCard;
+        this._staleDeckIntel(); // v1.21 牌堆被动过, 窃得的牌序情报过期
         if (p.fakeHole) p.fakeHole[mySlot] = { uid: topCard.uid, rank: topCard.rank, suit: topCard.suit, id: topCard.id };
         p.knownExtra.push({ uid: myCard.uid, cardId: myCard.id });
         this.streetLocks.add(myKey); this.streetLocks.add(tKey);
@@ -1002,6 +1746,14 @@
       // 硬防御检查 (按 A→B 顺序, 只触发第一个): 整次失败
       for (const s of sides) {
         const def = s.t.streetDefense;
+        if (def === 'vindictive' && !s.t.defenseFired) {
+          // v1.21 睚眦必报: 整次抵消 + 暗中记下发动者 (街末告知身份)
+          s.t.defenseFired = true; s.t.defenseAttackerId = pid; p.skillsUsed['borrowknife'] = true;
+          this.log('你的「借刀换牌」失败了(被其中一方的防御抵消,对方不告诉你是哪一侧)', pid);
+          this.log('你用「睚眦必报」抵消了一次指向你的操控(发动者身份将在街末私下告知你)', s.t.id);
+          this._triggerWarning(s.t, pid, 'borrowknife');
+          return;
+        }
         if ((def === 'mindshield' || def === 'bodyshield') && !s.t.defenseFired) {
           s.t.defenseFired = true; p.skillsUsed['borrowknife'] = true;
           if (def === 'mindshield') {
@@ -1033,6 +1785,7 @@
       const cardA = A.hole[slotA], cardB = B.hole[slotB];
       const misA = A.streetDefense === 'misdirect' && !A.defenseFired;
       const misB = B.streetDefense === 'misdirect' && !B.defenseFired;
+      if (misA || misB) this._staleDeckIntel(); // v1.21 障眼轮转/各自换牌堆都动了牌堆, 窃得的牌序情报过期
       const deckSwap = (pl, slot) => { // 与牌堆顶交换一张 (进牌堆位置随机, 不放回最顶)
         const mine = pl.hole[slot];
         const top = this.deck.pop();
@@ -1083,7 +1836,7 @@
       }
     }
 
-    /* ---------- 证据系统 (系统记账) ---------- */
+    /* ---------- 证据系统 (系统记账, 荷官自动判罚) ---------- */
     _knownInstances(p) {
       const map = new Map(); // uid -> {cardId, forgedBy}
       const add = (uid, cardId, forgedBy) => { if (!map.has(uid)) map.set(uid, { cardId: cardId, forgedBy: forgedBy || null }); };
@@ -1101,47 +1854,44 @@
       }
       return [...map.values()];
     }
-    _checkEvidence(p) {
-      if (p.folded || p.accuseUsed) return null;
-      const byId = {};
-      for (const inst of this._knownInstances(p)) {
-        (byId[inst.cardId] = byId[inst.cardId] || []).push(inst);
-      }
-      for (const cid of Object.keys(byId)) {
-        const list = byId[cid];
-        if (list.length >= 2) {
-          const bad = list.find(x => x.forgedBy && x.forgedBy !== p.id);
-          if (bad) return { offenderId: bad.forgedBy, cardId: cid };
+    /* 系统核查: 扫描每位未弃牌玩家的已知牌 (本人底牌+公共牌+情报已知牌),
+     * 找出全部「证据成立」的造牌者: 同一张牌在其已知集合里出现两份,
+     * 且其中一份的责任标记 (forgedBy) 指向他人。记账全程是系统内部行为,
+     * 不向任何玩家发送提示。返回 [{offenderId, cardId}] (同一造牌者只报一次)。 */
+    _findForgeOffenses() {
+      const found = new Map(); // offenderId -> cardId
+      for (const p of this.players) {
+        if (p.folded) continue;
+        const byId = {};
+        for (const inst of this._knownInstances(p)) {
+          (byId[inst.cardId] = byId[inst.cardId] || []).push(inst);
+        }
+        for (const cid of Object.keys(byId)) {
+          const list = byId[cid];
+          if (list.length < 2) continue;
+          for (const x of list) {
+            if (x.forgedBy && x.forgedBy !== p.id && !found.has(x.forgedBy)) found.set(x.forgedBy, cid);
+          }
         }
       }
-      return null;
+      return [...found.entries()].map(([offenderId, cardId]) => ({ offenderId, cardId }));
     }
+    /* 荷官自动判罚 (v1.21 规则变更, Louis 拍板): 取消玩家主动指控 —— 每个证据
+     * 刷新时点统一核查, 证据成立即由荷官当场宣判: 造牌者强制弃牌、本手已投入
+     * 筹码全部损失 (本街未被跟注的超额下注退回, 与原指控成立口径一致)。
+     * 判罚不依赖任何玩家的操作与时机; 造牌者已弃牌则不重复判罚。 */
     _refreshAllEvidence() {
-      for (const p of this.players) {
-        const ev = this._checkEvidence(p);
-        if (ev && !p.evidence) this.log('🔎 你已掌握出千证据: 场上存在重复的 ' + ev.cardId + ',指控按钮已点亮!', p.id);
-        p.evidence = ev;
+      for (const off of this._findForgeOffenses()) {
+        const offender = this.player(off.offenderId);
+        if (!offender || offender.folded) continue;
+        // 退回未被跟注的当前街超额下注
+        const maxOther = Math.max(0, ...this.players.filter(x => x.id !== offender.id && !x.folded).map(x => x.streetBet));
+        const excess = Math.max(0, offender.streetBet - maxOther);
+        if (excess > 0) { offender.chips += excess; offender.streetBet -= excess; offender.totalInvested -= excess; }
+        offender.folded = true; offender.acted = true;
+        for (const c of offender.hole) this.streetFoldDiscards.push(c); // v1.9: 强制弃牌同样计入本街弃牌
+        this.publicLog('🚨 荷官判罚: ' + offender.name + ' 的造牌(重复的 ' + off.cardId + ')被识破,强制弃牌,损失已投入筹码');
       }
-    }
-    accuse(id) {
-      if (this.phase !== 'betting' || this.currentActorId !== id) return false;
-      const p = this.player(id);
-      if (!p || !p.evidence || p.accuseUsed) return false;
-      const offender = this.player(p.evidence.offenderId);
-      p.accuseUsed = true;
-      const evCard = p.evidence.cardId;
-      p.evidence = null;
-      if (!offender || offender.folded) { this.log('指控落空: 对方已不在局中', id); return true; }
-      // 退回未被跟注的当前街超额下注
-      const maxOther = Math.max(0, ...this.players.filter(x => x.id !== offender.id && !x.folded).map(x => x.streetBet));
-      const excess = Math.max(0, offender.streetBet - maxOther);
-      if (excess > 0) { offender.chips += excess; offender.streetBet -= excess; offender.totalInvested -= excess; }
-      offender.folded = true; offender.acted = true;
-      for (const c of offender.hole) this.streetFoldDiscards.push(c); // v1.9: 强制弃牌同样计入本街弃牌
-      this.publicLog('🚨 ' + p.name + ' 指控成立! ' + offender.name + ' 的搓牌造牌(重复的 ' + evCard + ')被识破,强制弃牌,损失已投入筹码');
-      this._refreshAllEvidence();
-      this._pump();
-      return true;
     }
 
     /* ---------- 下注 ---------- */
@@ -1179,14 +1929,20 @@
       const p = this.player(id);
       if (!p || p.folded) return false;
       const type = action && action.type;
-      if (type === 'accuse') return this.accuse(id);
+      // v1.21 赶尽杀绝: 本街被公开禁止弃牌 — fold 直接拒绝 (在亮牌待决之前判定, 避免误清待决)
+      if (type === 'fold' && p.noFoldStreet === this.street) return false;
+      // v1.21 枪口逼牌待决: 必须先亮牌 (或先弃牌 — 弃牌则不再亮)
+      if (p.pendingReveal) {
+        if (type === 'fold') p.pendingReveal = null;
+        else return false;
+      }
       // v1.8 将计就计待决: 有待决选择时必须先选 (或先弃牌 — 弃牌即默认保留换来的牌)
       if (p.pendingChoice) {
         if (type === 'fold') p.pendingChoice = null;
         else return false;
       }
       if (type === 'fold') {
-        p.folded = true; p.acted = true; p.evidence = null;
+        p.folded = true; p.acted = true;
         for (const c of p.hole) this.streetFoldDiscards.push(c); // v1.9: 本街弃牌记账 (耳听八方/弃牌堆口径)
         this.publicLog(p.name + ' 弃牌');
       } else if (type === 'check') {
@@ -1197,8 +1953,10 @@
         const amt = Math.min(this.callAmount(id), p.chips);
         if (amt <= 0) return false;
         this._pay(p, amt); p.acted = true;
+        if (p.bluffStreet === this.street && p.bluffRaised) p.bluffShownBet += amt; // 虚张声势: 显示额随真实跟注同步增长 (跟注本身不翻倍)
         this.publicLog(p.name + ' 跟注 ' + this.fmt(amt) + (p.allin ? '(全下)' : ''));
       } else if (type === 'raise') {
+        if (p.noRaiseStreet === this.street) return false; // v1.21 以柔克刚: 本街不可加注
         let to = Math.floor(Number(action.amount));
         // v1.4 修复: 金额为 NaN/undefined/Infinity 时必须拒绝 — 原先 NaN 比较全为 false 会一路放行, 把筹码与 currentBet 污染成 NaN
         if (!Number.isFinite(to)) return false;
@@ -1213,18 +1971,36 @@
         this.currentBet = to;
         for (const o of this.players) if (o.id !== id && !o.folded && !o.allin) o.acted = false;
         p.acted = true;
-        this.publicLog(p.name + ' 加注到 ' + this.fmt(to) + (p.allin ? '(全下)' : ''));
+        if (p.bluffStreet === this.street) {
+          // v1.21 虚张声势: 他人视图/日志里这笔加注显示为两倍; 本人看到真实额 (altText 按观看者替换, 见 getView)
+          p.bluffRaised = true; p.bluffShownBet = to * 2; this.bluffBetPid = id;
+          this.logs.push({ text: p.name + ' 加注到 ' + this.fmt(to * 2) + (p.allin ? '(全下)' : ''), to: null, street: this.street, altText: p.name + ' 加注到 ' + this.fmt(to) + (p.allin ? '(全下)' : '') + '(虚张声势: 只有你自己知道这是真实金额)', altFor: id });
+        } else {
+          if (this.bluffBetPid && this.bluffBetPid !== id) this.bluffBetPid = null; // 当前注已被他人盖过, 吹嘘显示随之失效
+          this.publicLog(p.name + ' 加注到 ' + this.fmt(to) + (p.allin ? '(全下)' : ''));
+        }
       } else if (type === 'allin') {
         const to = p.streetBet + p.chips;
         if (to <= p.streetBet) return false;
+        if (p.noRaiseStreet === this.street && to > this.currentBet) return false; // v1.21 以柔克刚: 全下只能到跟注额, 超出即加注, 拒绝
         const raiseSize = to - this.currentBet;
+        const isRaiseAllin = to > this.currentBet;
+        const paidAmt = p.chips;
         this._pay(p, p.chips);
-        if (to > this.currentBet) {
+        if (isRaiseAllin) {
           if (raiseSize >= this.lastRaiseSize) { this.lastRaiseSize = raiseSize; for (const o of this.players) if (o.id !== id && !o.folded && !o.allin) o.acted = false; }
           this.currentBet = to;
         }
         p.acted = true;
-        this.publicLog(p.name + ' 全下到 ' + this.fmt(to));
+        if (p.bluffStreet === this.street && isRaiseAllin) {
+          // v1.21 虚张声势: 全下加注同样在他人眼中翻倍
+          p.bluffRaised = true; p.bluffShownBet = to * 2; this.bluffBetPid = id;
+          this.logs.push({ text: p.name + ' 全下到 ' + this.fmt(to * 2), to: null, street: this.street, altText: p.name + ' 全下到 ' + this.fmt(to) + '(虚张声势: 只有你自己知道这是真实金额)', altFor: id });
+        } else {
+          if (p.bluffStreet === this.street && p.bluffRaised) p.bluffShownBet += paidAmt; // 跟注型全下: 显示额同步增长, 不翻倍
+          if (isRaiseAllin && this.bluffBetPid && this.bluffBetPid !== id) this.bluffBetPid = null;
+          this.publicLog(p.name + ' 全下到 ' + this.fmt(to));
+        }
       } else return false;
       // v1.8 梦境干扰: 玩家完成本街下注行动后, 被延迟的情报立即送达
       this._deliverDelayed(p);
@@ -1261,11 +2037,14 @@
       // v1.8 街末处理: 替身娃娃/障眼遁术触发私下通知; 未能亲自行动者 (如全下) 的被延迟情报在此统一送达;
       // 本街状态清零: 死亡凝视/梦境干扰标记失效, 将计就计未选择者默认保留
       // v1.9 街末处理: 耳听八方被动投递; 发功蒙眼遮蔽与催眠恍惚标记随街失效
+      // v1.21 枪口逼牌: 整街未能轮到行动者 (如已全下) 在街末自动亮出泄露最少的一张
+      for (const p of this.players) if (p.pendingReveal) this._autoReveal(p);
+      this._revealBluffs(); // v1.21 虚张声势: 本街下注结束, 向全桌揭晓真实金额 (在 streetBet 清零之前)
       this._flushDefenseNotices();
       this._deliverEavesdrop();
       for (const p of this.players) {
         this._deliverDelayed(p);
-        p.staredBy = {}; p.foggedBy = null; p.foggedStreet = -1; p.pendingChoice = null;
+        p.staredBy = {}; p.foggedBy = null; p.foggedStreet = -1; p.pendingChoice = null; p.pendingReveal = null;
         p.maskedSlots = {}; p.hypnotizedBy = null; p.hypnotizedStreet = -1;
       }
       for (const p of this.players) { p.streetBet = 0; p.streetDefense = null; }
@@ -1280,9 +2059,11 @@
       else if (this.street === 2) { this.board.push(this.deck.pop()); this.publicLog('河牌: ' + cardStr(this.board[this.board.length - 1])); }
       this.street++;
       this._refreshAllEvidence();
+      this._checkSnipeMarks(); // v1.21: 被发出的公共牌可能正是狙击标记的牌
       if (allAllin || actives.filter(p => !p.allin).length <= 0) {
         // 全部全下: 直接补完公共牌进摊牌 (技能阶段跳过)
         while (this.board.length < 5) this.board.push(this.deck.pop());
+        this._checkSnipeMarks();
         this._showdown(); return;
       }
       if (actives.filter(p => !p.allin).length === 1 && this.street <= 3) {
@@ -1300,9 +2081,10 @@
       this.pendingFakes = [];
       // v1.8: 手提前结束时同样补发街末通知与被延迟情报 (记录完整性)
       // v1.9: 同样补发耳听八方并解除蒙眼遮蔽 (本手已结束)
+      this._revealBluffs(); // v1.21 虚张声势: 手提前结束同样揭晓真实金额
       this._flushDefenseNotices();
       this._deliverEavesdrop();
-      for (const p of this.players) { this._deliverDelayed(p); p.pendingChoice = null; p.maskedSlots = {}; p.hypnotizedBy = null; p.hypnotizedStreet = -1; }
+      for (const p of this.players) { this._deliverDelayed(p); p.pendingChoice = null; p.pendingReveal = null; p.maskedSlots = {}; p.hypnotizedBy = null; p.hypnotizedStreet = -1; }
       const winner = this.activePlayers()[0];
       // 退回未被跟注的超额投入
       if (winner) {
@@ -1403,8 +2185,15 @@
       const pub = c => ({ rank: c.rank, suit: c.suit, id: c.id, str: cardStr(c), uid: c.uid });
       const view = {
         phase: this.phase, street: this.street, streetName: STREET_NAMES[this.street],
-        board: this.board.map(pub), pot: this.potTotal(),
-        currentBet: this.currentBet, actorId: this.currentActorId,
+        // v1.21 雾里看花: 只有被雾者本人的视图里, 被雾的公共牌显示为假面 (其他人视图与结算口径不变)
+        board: this.board.map(c => (me && me.viewFog && me.viewFog.street === this.street && me.viewFog.uid === c.uid)
+          ? { rank: me.viewFog.rank, suit: me.viewFog.suit, id: cardStr(me.viewFog), str: cardStr(me.viewFog), uid: c.uid }
+          : pub(c)),
+        pot: this.potTotal(),
+        // v1.21 虚张声势: 当前注由吹嘘者设定时, 他人视图里的 currentBet 显示其吹嘘额 (应付额 callAmount 仍是真实值)
+        currentBet: (this.bluffBetPid && forId !== this.bluffBetPid && this.player(this.bluffBetPid) && this.player(this.bluffBetPid).bluffStreet === this.street)
+          ? this.player(this.bluffBetPid).bluffShownBet : this.currentBet,
+        actorId: this.currentActorId,
         handIndex: this.handIndex,
         awaiting: [...this.awaiting],
         priority: this.priorityOrder(),
@@ -1413,12 +2202,19 @@
         // defenseFired 等任何技能与防御状态 —— 技能秘密提交, 只有本人的 me 里才有自己的技能状态
         players: this.players.map(p => ({
           id: p.id, name: p.name, role: p.role, roleName: ROLES[p.role].name,
-          chips: p.chips, streetBet: p.streetBet, totalInvested: p.totalInvested,
+          chips: p.chips,
+          // v1.21 虚张声势: 吹嘘者本街的 streetBet 在他人视图里是吹嘘额 (本人视图与 callAmount/底池均为真实值)
+          streetBet: (forId !== p.id && p.bluffStreet === this.street && p.bluffRaised) ? p.bluffShownBet : p.streetBet,
+          totalInvested: p.totalInvested,
           folded: p.folded, allin: p.allin, isButton: this.players[this.buttonIdx] === p,
           holeCount: p.hole.length,
-          hole: (showdown && !p.folded) ? p.hole.map(pub) : null
+          // v1.21 枪口逼牌亮牌: 未摊牌时, 已亮出的底牌位返回牌面、未亮的仍为 null (全桌可见, 公开信息);
+          // 摊牌沿用原口径整手亮出
+          hole: (showdown && !p.folded) ? p.hole.map(pub)
+            : (p.revealedUids && !p.folded && Object.keys(p.revealedUids).length
+              ? p.hole.map(c => p.revealedUids[c.uid] ? pub(c) : null) : null)
         })),
-        logs: this.logs.filter(l => !l.to || l.to === forId || (Array.isArray(l.to) && l.to.includes(forId))).map(l => l.text)
+        logs: this.logs.filter(l => !l.to || l.to === forId || (Array.isArray(l.to) && l.to.includes(forId))).map(l => (l.altFor === forId && l.altText) ? l.altText : l.text)
       };
       if (me) {
         const myHole = me.fakeHole || me.hole;
@@ -1432,11 +2228,15 @@
           callAmount: this.callAmount(forId),
           minRaiseTo: this.minRaiseTo(),
           canAct: this.phase === 'betting' && this.currentActorId === forId,
-          canAccuse: !!(me.evidence && !me.accuseUsed && !me.folded),
-          evidence: me.evidence,
           intel: me.intel.map(it => ({ ...it })),
           // v1.8: pendingChoice 供 HUD 渲染将计就计二选一; skills 带 sealed 标记供技能窗置灰
           pendingChoice: me.pendingChoice ? { type: me.pendingChoice.type } : null,
+          // v1.21: pendingReveal 供 HUD 渲染枪口逼牌自选亮牌; noRaise 供 HUD 禁用加注控件
+          pendingReveal: me.pendingReveal ? { type: 'reveal' } : null,
+          noRaise: me.noRaiseStreet === this.street,
+          // v1.21 第二批: noFold 供 HUD/AI 禁用弃牌 (赶尽杀绝); noActiveSkills 供技能面板置灰主动技能 (死皮赖脸代价)
+          noFold: me.noFoldStreet === this.street,
+          noActiveSkills: !!me.noActiveHand,
           skills: ROLES[me.role].skills.map(k => ({
             key: k, name: SKILLS[k].name, kind: SKILLS[k].kind, desc: SKILLS[k].desc,
             used: !!me.skillsUsed[k], sealed: !!(me.sealed && me.sealed[k])

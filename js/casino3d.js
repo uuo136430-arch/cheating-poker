@@ -90,7 +90,7 @@
     }
   }
   var SKIN = 0xf2c49b;
-  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a };
+  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a, haitang: 0xe23b4e, azhen: 0x3f9e6b, fangzi: 0xd8d3c3, chouxiaochi: 0xf2f0eb, xiaolaba: 0x7a4a21, housaiyin: 0xe8e4da, huagulong: 0x5b7a4a, rumeng: 0x27435f };
   var CHIP_COLORS = [0xd4af37, 0xc0272d, 0x2456a6, 0xe8e6df];
   var GOLD = 0xc9a227;
 
@@ -139,6 +139,28 @@
   }
   function sharpTex(tex, cap) { if (tex) tex.anisotropy = Math.min(maxAniso(), cap || 16); return tex; }
 
+  /* v3.5 全场锐度 (第三轮): 高频微颗粒层——在纹理原生分辨率上撒 1px 双向噪点。
+   * 前两轮已解决渲染分辨率与牌面贴图, 但大面积场景纹理只有低频图案: 台呢的「细噪点」是在
+   * 1024 逻辑坐标上画的 1.6px 点 (实际 3.2 设备 px 的中频色斑), 墙面是纯平涂, 地板 1024 摊 60m。
+   * 画面里没有任何让眼睛对焦的高频信息, 技术上不糊、观感仍软。本层给每张大纹理补上
+   * 「可见但不出戏」的织物/漆面/石材颗粒。调用前须把变换复位到原生像素 (setTransform(1,0,0,1,0,0))。 */
+  function microGrain(g, w, h, seed, n, aW, aB) {
+    var s = seed; function rnd() { s = (s * 16807) % 2147483647; return s / 2147483647; }
+    for (var i = 0; i < n; i++) {
+      g.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,' + (aW * (0.5 + rnd() * 0.5)).toFixed(3) + ')' : 'rgba(0,0,0,' + (aB * (0.5 + rnd() * 0.5)).toFixed(3) + ')';
+      g.fillRect((rnd() * w) | 0, (rnd() * h) | 0, 1, 1);
+    }
+  }
+  function weaveLayer(g, w, h, pitch, alpha) { // 十字编织纹: pattern 平铺细格, 只给台呢这类织物用
+    if (!g.createPattern) return; // 桩环境无此 API 时跳过, 不许抛错中断场景构建
+    var pc = mkCanvas(pitch, pitch), pg = pc.getContext('2d');
+    pg.fillStyle = 'rgba(255,255,255,0.6)'; pg.fillRect(0, 0, pitch, 1); pg.fillRect(0, 0, 1, pitch);
+    pg.fillStyle = 'rgba(0,0,0,0.45)'; pg.fillRect(0, pitch - 1, pitch, 1); pg.fillRect(pitch - 1, 0, 1, pitch);
+    var pat = g.createPattern(pc, 'repeat');
+    if (!pat) return;
+    g.save(); g.globalAlpha = alpha; g.fillStyle = pat; g.fillRect(0, 0, w, h); g.restore();
+  }
+
   var _glowTex = null;
   function glowTexture() { // 径向渐变光晕/假阴影共用 (靠材质 color 染色)
     if (_glowTex) return _glowTex;
@@ -169,16 +191,17 @@
   var _marbleTex = null;
   function marbleTexture() { // v1.13 暖色大理石: 深酒褐底 + 奶油/金色石纹 + 瓷砖分缝
     if (_marbleTex) return _marbleTex;
-    var c = mkCanvas(1024, 1024), g = c.getContext('2d');
+    var c = mkCanvas(2048, 2048), g = c.getContext('2d'); // v3.5: 画布 1024->2048 (下方按 1024 逻辑坐标绘制, scale 放大)
+    g.scale(2, 2);
     g.fillStyle = '#221310'; g.fillRect(0, 0, 1024, 1024);
-    var rg = g.createRadialGradient(512, 512, 60, 512, 512, 720);
-    rg.addColorStop(0, 'rgba(122,72,44,0.38)'); rg.addColorStop(1, 'rgba(0,0,0,0.28)');
-    g.fillStyle = rg; g.fillRect(0, 0, 1024, 1024);
+    /* v3.5: 旧版 1024 贴图整张摊在半径 30m 的圆上 ≈ 17px/m, 是全场密度最低的纹理;
+     * 改为 repeat 4x4 平铺后单块约 15m ≈ 137px/m。径向渐变罩因此删除 (平铺会出圆盘阵),
+     * 底色明暗改由纹脉与颗粒承担。 */
     var seed = 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
-    for (var i = 0; i < 46; i++) { // 石纹: 随机游走折线
+    for (var i = 0; i < 96; i++) { // 石纹: 随机游走折线 (v3.5: 条数翻倍、线宽收细, 大理石纹脉本应是细脉络)
       var x = rnd() * 1024, y = rnd() * 1024, gold = rnd() < 0.3;
       g.strokeStyle = gold ? 'rgba(216,164,65,' + (0.06 + rnd() * 0.1) + ')' : 'rgba(238,214,183,' + (0.04 + rnd() * 0.09) + ')';
-      g.lineWidth = 0.8 + rnd() * 2.2;
+      g.lineWidth = 0.5 + rnd() * 1.4;
       g.beginPath(); g.moveTo(x, y);
       var steps = 5 + (rnd() * 6 | 0);
       for (var s = 0; s < steps; s++) { x += (rnd() - 0.5) * 190; y += (rnd() - 0.5) * 190; g.lineTo(x, y); }
@@ -197,7 +220,11 @@
     for (var k2 = 0; k2 <= 4; k2++) {
       g.beginPath(); g.moveTo(k2 * 256 + 3, 0); g.lineTo(k2 * 256 + 3, 1024); g.stroke();
     }
-    _marbleTex = sharpTex(new THREE.CanvasTexture(c)); // 地板半径 30m 极斜视角: 各向异性是主药 (纹理密度本身偏低, 石纹为柔性图案可接受)
+    g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0); // v3.5: 原生分辨率石材颗粒 (近地面斜视角的对焦层)
+    microGrain(g, 2048, 2048, 53, 26000, 0.04, 0.06);
+    g.restore();
+    _marbleTex = sharpTex(new THREE.CanvasTexture(c)); // 地板半径 30m 极斜视角: 各向异性是主药
+    if (THREE.RepeatWrapping !== undefined) { _marbleTex.wrapS = THREE.RepeatWrapping; _marbleTex.wrapT = THREE.RepeatWrapping; if (_marbleTex.repeat) _marbleTex.repeat.set(4, 4); }
     return _marbleTex;
   }
 
@@ -260,6 +287,9 @@
       g.fillStyle = rnd2() < 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.06)';
       g.fillRect(rnd2() * 512, rnd2() * 512, 1.5, 1.5);
     }
+    g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0); // v3.5: 原生分辨率毯面绒粒 (与台呢/地板同族处理)
+    microGrain(g, 1024, 1024, 43, 40000, 0.04, 0.06);
+    g.restore();
     _carpetTex = sharpTex(new THREE.CanvasTexture(c));
     return _carpetTex;
   }
@@ -288,6 +318,22 @@
     g.fillStyle = '#120709'; g.fillRect(0, 396, 2048, 116); // 墙裙
     g.fillStyle = 'rgba(216,164,65,0.7)'; g.fillRect(0, 392, 2048, 4);
     g.fillStyle = 'rgba(216,164,65,0.35)'; g.fillRect(0, 26, 2048, 3);
+    /* v3.5: 漆面颗粒 + 竖向细纹 + 金线描边。此前墙板是纯平涂渐变, 中距离没有任何细节落点;
+     * 竖纹模拟刷漆/壁布的纵向肌理 (低对比, 只在近处可辨), 描边给金线一明一暗两条 1px 邻线,
+     * 让平面线条读作有厚度的镶嵌条。 */
+    var wseed = 37; function wrnd() { wseed = (wseed * 16807) % 2147483647; return wseed / 2147483647; }
+    for (var wst = 0; wst < 300; wst++) { // 竖向细纹: 短促、断续, 避开墙裙
+      var wx = wrnd() * 2048, wy = wrnd() * 350, wl = 24 + wrnd() * 130;
+      g.fillStyle = wrnd() < 0.5 ? 'rgba(255,205,160,' + (0.02 + wrnd() * 0.03) + ')' : 'rgba(0,0,0,' + (0.03 + wrnd() * 0.04) + ')';
+      g.fillRect(wx, wy, 1, wl);
+    }
+    for (var bx = 0; bx <= 2048; bx += 256) { // 分板金线的明暗邻线 (左亮右暗, 假倒角)
+      g.fillStyle = 'rgba(255,238,200,0.16)'; g.fillRect(bx - 3, 26, 1, 356);
+      g.fillStyle = 'rgba(0,0,0,0.38)'; g.fillRect(bx + 2, 26, 1, 356);
+    }
+    g.fillStyle = 'rgba(255,238,200,0.14)'; g.fillRect(0, 390, 2048, 1); // 墙裙金线同理
+    g.fillStyle = 'rgba(0,0,0,0.42)'; g.fillRect(0, 397, 2048, 1);
+    microGrain(g, 2048, 512, 41, 18000, 0.028, 0.042);
     _wallTex = sharpTex(new THREE.CanvasTexture(c));
     /* v3.3: 墙面圆柱周长约 170m, 单张 2048 贴图整圈只摊到约 12px/m 是墙面发糊的根源;
      * 水平重复 8 次 (分板图案在 256px 边界无缝衔接) 后约 96px/m, 单块墙板约 2.7m 宽, 比例也更真实 */
@@ -354,6 +400,12 @@
     g.fillStyle = 'rgba(245,215,110,0.13)'; // 中央淡金印花 (多被公共牌遮住, 只作氛围)
     g.font = 'bold 92px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('摊牌', 512, 518);
+    /* v3.5: 原生分辨率织物层——3px 十字编织格 + 7 万颗 1px 绒粒。此前的噪点画在逻辑坐标上,
+     * 颗粒是 3.2 设备 px 的色斑, 中距离只剩低频起伏; 这一层才是眼睛能对焦的台呢质地。 */
+    g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0);
+    weaveLayer(g, 2048, 2048, 3, 0.05);
+    microGrain(g, 2048, 2048, 23, 70000, 0.055, 0.07);
+    g.restore();
     _feltTex = sharpTex(new THREE.CanvasTexture(c)); // 桌面全程斜视角: 各向异性开满, 分区线/菱纹不再被 mipmap 抹糊
     return _feltTex;
   }
@@ -378,16 +430,22 @@
   }
   function woodTexture() { // v3 桌沿: 深胡桃木 (1024 宽, 木纹加密) + 中段回纹金带 (单元加密)
     if (_woodTex) return _woodTex;
-    var c = mkCanvas(1024, 256), g = c.getContext('2d');
+    var c = mkCanvas(2048, 512), g = c.getContext('2d'); // v3.5: 画布 1024x256->2048x512 超采样 (下方按 1024x256 逻辑坐标绘制)
+    g.scale(2, 2);
     g.fillStyle = '#43301d'; g.fillRect(0, 0, 1024, 256);
     var seed = 5; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
-    for (var i = 0; i < 78; i++) {
+    for (var i = 0; i < 170; i++) { // v3.5: 木纹线 78->170 条、线宽 0.8-3.2 收细到 0.5-1.8 (纹路尺度收细一档)
       var y = rnd() * 256;
       g.strokeStyle = rnd() < 0.6 ? 'rgba(20,10,4,' + (0.12 + rnd() * 0.22) + ')' : 'rgba(214,164,96,' + (0.06 + rnd() * 0.12) + ')';
-      g.lineWidth = 0.8 + rnd() * 2.4;
+      g.lineWidth = 0.5 + rnd() * 1.3;
       g.beginPath(); g.moveTo(0, y);
       g.bezierCurveTo(300, y + (rnd() - 0.5) * 14, 680, y + (rnd() - 0.5) * 14, 1024, y);
       g.stroke();
+    }
+    for (var pr = 0; pr < 2400; pr++) { // v3.5: 木材毛孔——沿纹理方向的 1px 短划, 深浅两色, 是近看桌沿时的对焦细节
+      var px = rnd() * 1024, py = rnd() * 256, pl = 2 + rnd() * 5;
+      g.fillStyle = rnd() < 0.7 ? 'rgba(15,7,3,' + (0.05 + rnd() * 0.07) + ')' : 'rgba(230,180,110,' + (0.03 + rnd() * 0.04) + ')';
+      g.fillRect(px, py, pl, 0.8);
     }
     /* 回纹带: 深色衬底 + 金色回纹 (单元 26px 加密) + 上下金线 (带高 96px, 居中) */
     g.fillStyle = 'rgba(16,8,4,0.55)'; g.fillRect(0, 82, 1024, 96);
@@ -1028,7 +1086,17 @@
     longwu: { cloth: 0x0e0e10, rough: 0.55, metal: 0.05, hair: 0x0c0c0c, hairStyle: 9, accent: 'sunglasses' },  // 龙五: 全黑西装 + 墨镜 + 贴头皮短发 (v1.13)
     // v1.9 新角色着装
     sanshu: { cloth: 0xd96f32, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 5, accent: '', round: true, legColor: 0x3f6fb5, mustache: true }, // 三叔: 橙色花衬衫 + 蓝大裤衩 + 圆润体型 + 谢顶与胡须 (v1.13, 喜剧感)
-    dajun: { cloth: 0x2f353d, rough: 0.6, metal: 0.05, hair: 0x101010, hairStyle: 6, accent: 'maocollar', thickBrows: true, powerPose: true } // 大军: 深色中山装立领 + 发功手势 (一臂抬起) + 浓眉 + 板寸平顶 (v1.13)
+    dajun: { cloth: 0x2f353d, rough: 0.6, metal: 0.05, hair: 0x101010, hairStyle: 6, accent: 'maocollar', thickBrows: true, powerPose: true }, // 大军: 深色中山装立领 + 发功手势 (一臂抬起) + 浓眉 + 板寸平顶 (v1.13)
+    // v1.21 新角色着装 (程序化回退人形; 主路径走 Blender 模型)
+    haitang: { cloth: 0xc22030, rough: 0.42, metal: 0.08, hair: 0x191410, hairStyle: 3, accent: '', female: true }, // 海棠: 红衣长发
+    azhen: { cloth: 0x2e7d5b, rough: 0.5, metal: 0.02, hair: 0x171310, hairStyle: 7, accent: '', female: true }, // 阿珍: 墨绿长裙 + 中长后披发
+    fangzi: { cloth: 0xd9d2c0, rough: 0.55, metal: 0.02, hair: 0x14100c, hairStyle: 9, accent: '', female: true }, // 川岛芳子: 米白高领 + 贴头短发
+    // v1.21 第二批新角色着装 (程序化回退人形; 主路径走 Blender 卡通模型)
+    chouxiaochi: { cloth: 0xf2f0eb, rough: 0.5, metal: 0.05, hair: 0x14100c, hairStyle: 7, accent: '' }, // 仇笑痴: 白西装 + 长发披肩 (阴冷)
+    xiaolaba: { cloth: 0x7a4a21, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 7, accent: '' }, // 小喇叭: 棕色浪人装 + 长发
+    housaiyin: { cloth: 0xe8e4da, rough: 0.5, metal: 0.15, hair: 0x101010, hairStyle: 2, accent: '' }, // 侯赛因: 白军装 + 利落短发
+    huagulong: { cloth: 0x5b7a4a, rough: 0.9, metal: 0.0, hair: 0x1c130c, hairStyle: 5, accent: '' }, // 化骨龙: 市井旧装 + 乱发
+    rumeng: { cloth: 0x27435f, rough: 0.45, metal: 0.05, hair: 0x120e0c, hairStyle: 3, accent: '', female: true } // 如梦: 深蓝旗袍 + 上海滩波浪发
   };
   function makeFigure(role) { // 坐姿人形 (对局座位); 本地玩家化身也用它但永不可见
     var o = ROLE_OUTFIT[role] || { cloth: 0x666666, rough: 0.8, metal: 0, hair: 0x222222, hairStyle: 2, accent: '' };
@@ -1230,9 +1298,10 @@
     loadScriptTag('js/gltf-loader.js').then(function () {
       return loadScriptTag('js/models-data.js');
     }).then(function () {
-      // 【部署线专用补丁, 源码无此段 — 后续同步识别点】v1.18 起部署侧模型数据因单包推送体积限制拆为 6 包
-      // (models-data.js + -b..-f), 此处顺序加载合并进同一 MODELS_DATA; 源码为单文件版, 以源码新版合并时必须保留本段。
-      var parts = ['js/models-data-b.js', 'js/models-data-c.js', 'js/models-data-d.js', 'js/models-data-e.js', 'js/models-data-f.js'];
+      // 【部署线专用补丁, 源码无此段 — 后续同步识别点】v1.18 起部署侧模型数据因单包推送体积限制拆包
+      // (v1.21 起 20 模型共 10 包: models-data.js + -b..-j, 每包 ≤2MB), 此处顺序加载合并进同一 MODELS_DATA;
+      // 源码为单文件版, 以源码新版合并时必须保留本段并按分包脚本输出校准 parts 列表。
+      var parts = ['js/models-data-b.js', 'js/models-data-c.js', 'js/models-data-d.js', 'js/models-data-e.js', 'js/models-data-f.js', 'js/models-data-g.js', 'js/models-data-h.js', 'js/models-data-i.js', 'js/models-data-j.js'];
       return parts.reduce(function (p, src) { return p.then(function () { return loadScriptTag(src); }); }, Promise.resolve());
     }).then(function () {
       if (!window.MODELS_DATA || !THREE.GLTFLoader) throw new Error('models data missing');
@@ -1786,7 +1855,7 @@
     pool.rotation.x = -Math.PI / 2; pool.position.set(pos.x, 0.016, pos.z);
     scene.add(pool);
     var felt = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.18, 36),
-      new THREE.MeshStandardMaterial({ map: feltTexture(), roughness: 0.92, envMapIntensity: 0.25 }));
+      new THREE.MeshStandardMaterial({ map: feltTexture(), bumpMap: feltTexture(), bumpScale: 0.04, roughness: 0.92, envMapIntensity: 0.25 })); // v3.5: bumpMap 复用台呢图, 织物颗粒在主光下有微起伏, 不再是印平的图
     felt.position.y = 0.95; felt.receiveShadow = true; grp.add(felt);
     var rim = new THREE.Mesh(new THREE.TorusGeometry(R, 0.12, 12, 40),
       new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.55 }));
@@ -2163,13 +2232,13 @@
    * ② fxSwap/fxRedraw 内部 (它们本身也只由过滤日志触发)。被骗者看到假技能的流光、第三方什么都看不到,
    * 与 v1.3 信息纪律严格一致 — 3D 层绝不从未过滤状态推断谁放了什么技能。 */
   var SKILL_FX = {};
-  [['deck', '控牌洗牌', '飞牌换底', '魔术换景', '废牌回收'],
-   ['info', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方'],
-   ['disrupt', '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼'],
-   ['self', '搓牌变牌'],
-   ['manip', '瞬间换牌', '借刀换牌'],
-   ['defense', '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩'],
-   ['passive', '狗屎运']].forEach(function (row) { for (var i = 1; i < row.length; i++) SKILL_FX[row[i]] = row[0]; });
+  [['deck', '控牌洗牌', '飞牌换底', '魔术换景', '废牌回收', '暗度陈仓', '小偷小摸'],
+   ['info', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方', '狙击标记', '直觉感应', '窃取牌序', '一眼穿心', '心有灵犀'],
+   ['disrupt', '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼', '枪口逼牌', '以柔克刚', '赶尽杀绝', '请君入瓮', '雾里看花'],
+   ['self', '搓牌变牌', '狐假虎威', '虚张声势'],
+   ['manip', '瞬间换牌', '借刀换牌', '移花接木', '烂牌翻身'],
+   ['defense', '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '以静制动', '反间之计', '睚眦必报', '抱头鼠窜', '反客为主', '死皮赖脸', '真假如梦'],
+   ['passive', '狗屎运', '杀手直觉']].forEach(function (row) { for (var i = 1; i < row.length; i++) SKILL_FX[row[i]] = row[0]; });
   var AURA_COLORS = { deck: 0x2fe8b0, info: 0x59b7ff, disrupt: 0xb78cff, self: 0xffcf4d, manip: 0xff5f7a, defense: 0x9fd8ff, passive: 0xffa14d };
   var _auraRingGeoA = null, _auraRingGeoB = null;
   function fxAura(tableId, slot, skillName) {
@@ -2486,7 +2555,7 @@
     var rim = new THREE.DirectionalLight(0xff8f5e, 0.35); rim.position.set(-8, 7, -9); scene.add(rim); // 橙红轮廓光 (无阴影, 成本低)
     // 大理石地面 (程序化纹理; v3: 略提金属度/降粗糙, 环境图给出镜面反射感, 不上实时反射探针)
     var floor = new THREE.Mesh(new THREE.CircleGeometry(30, 44),
-      new THREE.MeshStandardMaterial({ map: marbleTexture(), roughness: 0.36, metalness: 0.12, envMapIntensity: 0.35 }));
+      new THREE.MeshStandardMaterial({ map: marbleTexture(), bumpMap: marbleTexture(), bumpScale: 0.03, roughness: 0.44, metalness: 0.12, envMapIntensity: 0.35 })); // v3.5: bumpMap 让石纹/分缝有微起伏、roughness 0.36->0.44, 打破整面均匀镜面感 (此前读作塑料板)
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
     floorMesh = floor;
     var medallion = new THREE.Mesh(new THREE.CircleGeometry(2.7, 36),

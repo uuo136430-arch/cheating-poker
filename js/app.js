@@ -9,10 +9,10 @@
     { id: 't3', name: '3 人桌', seats: 3, sb: 20, bb: 40, dealer: { name: '安娜', dress: 0x1e4f9c, dressCss: '#1e4f9c', hair: 0xd9a441, hairStyle: 1 } },
     { id: 't6', name: '6 人桌', seats: 6, sb: 50, bb: 100, dealer: { name: '菲菲', dress: 0x23202b, dressCss: '#2a2438', hair: 0x14100c, hairStyle: 2 } }
   ];
-  var ROLE_KEYS = ['gaojin', 'axing', 'xiaodao', 'shiyijian', 'chenjincheng', 'qimeng', 'longwu', 'sanshu', 'dajun'];
+  var ROLE_KEYS = Object.keys(E.ROLES); // v1.21: 名单以引擎为准 (17 人), 选角面板与 AI 抽角共用此表
   /* v1.14: AI 对手就是九名角色本人, 不再有绰号人物, AI 座位的显示名恒等于其角色名
    * (E.ROLES[key].name), 引擎座位/3D 化身/名牌/日志自始至终只有角色这一套身份。
-   * v1.15: 本游戏本来就允许同桌出现相同角色 —— 每个 AI 座位独立从 9 角色中有放回
+   * v1.15: 本游戏本来就允许同桌出现相同角色 —— 每个 AI 座位独立从全部角色中有放回
    * 随机抽取, 不排除真人所选角色、座位之间也不去重 (可与真人撞角, AI 之间也可重复)。 */
   function drawAiRoles(count) {
     var out = [];
@@ -142,7 +142,7 @@
     for (var i = aiEmoteScan.logCount; i < logs.length; i++) {
       var L = logs[i]; if (!L || !L.text) continue;
       var m;
-      if ((m = L.text.match(/指控成立! (.+?) 的搓牌造牌/))) aiEmoteByName(m[1], 'jingkong', 0.95); // 自己造牌被抓 -> 惊恐
+      if ((m = L.text.match(/荷官判罚: (.+?) 的造牌/))) aiEmoteByName(m[1], 'jingkong', 0.95); // 自己造牌被荷官判罚 -> 惊恐
       else if ((m = L.text.match(/摊牌核查: (.+?) 的搓牌造牌被发现/))) aiEmoteByName(m[1], 'jingkong', 0.95);
       else if (L.to && S.ai.has(L.to) && L.text.indexOf('你的「') === 0 && L.text.indexOf('抵消了') > 0) {
         aiEmote(L.to, Math.random() < 0.6 ? 'fennu' : 'liuhan', 0.9); // 自己的技能被抵消 -> 愤怒/流汗
@@ -306,6 +306,7 @@
       for (const id of [...e.awaiting]) if (S.ai.has(id)) { e.submitSkill(id, aiSkill(e, id)); acted = true; break; }
     } else if (e.phase === 'betting' && e.currentActorId && S.ai.has(e.currentActorId)) {
       var actorP = e.player(e.currentActorId);
+      if (actorP && actorP.pendingReveal) e.submitReveal(actorP.id, aiReveal(e, actorP.id)); // v1.21: AI 先自选亮牌 (枪口逼牌), 再下注
       if (actorP && actorP.pendingChoice) e.submitChoice(actorP.id, aiChoice(e, actorP.id)); // v1.8: AI 先做将计就计待决, 再下注
       e.submitAction(e.currentActorId, aiBet(e, e.currentActorId)); acted = true;
     }
@@ -317,6 +318,7 @@
   function aiSkill(e, id) { return AI ? AI.aiSkill(E, e, id, Math.random) : null; }
   function aiBet(e, id) { return AI ? AI.aiBet(E, e, id, Math.random) : { type: 'check' }; }
   function aiChoice(e, id) { return AI && AI.aiChoice ? AI.aiChoice(E, e, id, Math.random) : true; }
+  function aiReveal(e, id) { return AI && AI.aiReveal ? AI.aiReveal(E, e, id, Math.random) : 0; }
 
   /* ================= 联机: 房主 ================= */
   function createRoom(table) {
@@ -451,6 +453,7 @@
     var e = S.engine, ok = false;
     if (kind === 'skill') ok = e.submitSkill(pid, payload || null);
     else if (kind === 'choice') ok = e.submitChoice(pid, !!(payload && payload.keep)); // v1.8 将计就计待决 (联机走现有动作通道)
+    else if (kind === 'reveal') ok = e.submitReveal(pid, payload && payload.slot); // v1.21 枪口逼牌自选亮牌 (同一动作通道)
     else if (kind === 'bet') ok = e.submitAction(pid, payload);
     if (ok !== false) afterEngineChange();
     else { renderGame(); if (mode === 'host') broadcastViews(); }
@@ -560,7 +563,7 @@
       $('myCards').innerHTML = view.me.hole.map(function (c) { return cardHtml(c); }).join('');
       var meP = view.players.find(function (p) { return p.id === myId; });
       $('myInfo').innerHTML = '<b>' + esc(meP ? meP.name : '') + '</b>' + (meP && meP.name !== meP.roleName ? '(' + meP.roleName + ')' : '') + ' · 筹码 ' + fmtBB(view.me.chips) +
-        (meP && meP.streetBet ? ' · 本轮注 ' + fmtBB(meP.streetBet) : '') + (view.me.canAccuse ? ' · <span style="color:#ff8080">已掌握出千证据!</span>' : '');
+        (meP && meP.streetBet ? ' · 本轮注 ' + fmtBB(meP.streetBet) : '');
       renderIntel(view);
     }
     // 结果
@@ -587,11 +590,14 @@
     paintEmoteIcons($('opponents'));
     if (fx) paintEmoteIcons(fx);
   }
-  /* v1.13 技能流光的技能名集合 (与 casino3d 的类别映射同名同口径, 共 27 个) */
+  /* v1.13 技能流光的技能名集合 (与 casino3d 的类别映射同名同口径, 共 36 个) */
   var AURA_SKILLS = {};
   ['控牌洗牌', '飞牌换底', '魔术换景', '废牌回收', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方',
    '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼', '搓牌变牌', '瞬间换牌', '借刀换牌',
-   '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '狗屎运']
+   '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '狗屎运',
+   '狙击标记', '枪口逼牌', '杀手直觉', '直觉感应', '以柔克刚', '以静制动', '窃取牌序', '移花接木', '反间之计',
+   '一眼穿心', '赶尽杀绝', '睚眦必报', '狐假虎威', '虚张声势', '抱头鼠窜', '请君入瓮', '反客为主', '暗度陈仓',
+   '烂牌翻身', '小偷小摸', '死皮赖脸', '雾里看花', '真假如梦', '心有灵犀']
     .forEach(function (s) { AURA_SKILLS[s] = 1; });
 
   /* 技能 3D 特效: 只读本玩家过滤后的日志(view.logs 已按接收者过滤),
@@ -627,7 +633,8 @@
         else if ((m = line.match(/你用「瞬间换牌」与 (.+?) 交换/))) Casino3D.fxSwap(tid, mySlot, slotOf[m[1]]);
         else if ((m = line.match(/(.+?) 用「瞬间换牌」与你交换/))) Casino3D.fxSwap(tid, mySlot, slotOf[m[1]]);
         else if ((m = line.match(/你用「听声辨点」得知: (.+?) 的一张底牌/))) Casino3D.fxHighlight(tid, 'hole', slotOf[m[1]], 0);
-        else if (line.includes('对你使用了「听声辨点」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
+        // 2026-12-05: 原「对你使用了「听声辨点」→ 给被侦查者自己底牌打高亮」的分支已删除 —
+        // 情报技能暗中进行, 引擎不再向目标发该通知日志, 目标客户端不得出现任何被侦查特效。
         else if (line.includes('你用「透视眼」看到下一张公共牌')) Casino3D.fxHighlight(tid, view.board.length < 5 ? 'board' : 'deck', 0, view.board.length);
         else if (line.includes('表演「魔术换景」')) Casino3D.fxHighlight(tid, 'board', 0, Math.max(0, view.board.length - 1));
         else if (line.includes('你用「搓牌变牌」')) Casino3D.fxHighlight(tid, 'hole', mySlot, 0);
@@ -650,6 +657,13 @@
       if (it.kind === 'prophecy') return '🔮 预言: 你标记的' + (it.pos === 'river' ? '河牌' : '转牌') + '位置的牌是 ' + it.card + '(标记的是这张牌本身)' + st;
       if (it.kind === 'observe') return '👀 观察: ' + (names[it.targetId] || '') + ' 本手已用技能: ' + (it.skills && it.skills.length ? it.skills.map(function (k) { return E.SKILLS[k] ? E.SKILLS[k].name : k; }).join('、') : '暂无') + st;
       if (it.kind === 'eavesdrop') return '👂 耳听八方: 本街弃牌中最大的一张是 ' + it.card + st;
+      if (it.kind === 'stealseq') return '🔭 牌序: 牌堆顶三张依次是 ' + (it.cardStrs || []).join('、') + st;
+      if (it.kind === 'intuition') return '🔮 直觉: ' + (names[it.targetId] || '') + ' 底牌结构=' + (it.pair ? '成对' : '不成对') + '、' + (it.suited ? '同花' : '不同花') + '、' + (it.ace ? '含A' : '不含A') + st;
+      if (it.kind === 'snipe') return '🎯 狙击: ' + it.cardId + ' 现在位于' + it.loc + (it.note ? '(' + it.note + ')' : '') + st;
+      if (it.kind === 'killerinstinct') return '🔪 直觉: 本街有人造牌(不知是谁)' + st;
+      if (it.kind === 'pierce') return '👁 穿心: ' + (names[it.targetId] || '') + ' 的大牌是 ' + it.card + st;
+      if (it.kind === 'peeksneak') return '🤏 小偷小摸: 牌堆顶两张依次是 ' + (it.cards || []).map(function (c) { return c.card; }).join('、') + (it.swapped ? '(已对调顺序)' : '') + st;
+      if (it.kind === 'resonance') return '💞 灵犀: 牌堆里还剩 ' + it.count + ' 张' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + '(前段' + it.seg[0] + '/中段' + it.seg[1] + '/后段' + it.seg[2] + ')' + st;
       if (it.kind === 'warning') return '⚠ 预警: ' + (names[it.fromId] || '') + ' 对我使用了「' + E.SKILLS[it.skill].name + '」';
       return '';
     }).join('<br>');
@@ -678,6 +692,7 @@
         if (s.sealed) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">已被「飞针封穴」封印,本手内不可用</span></div>'; return; }
         if (s.key === 'borrowknife' && inHand < 3) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">需 3 人及以上对局才能使用(当前在局 ' + inHand + ' 人)</span></div>'; return; }
         if (s.key === 'recycle' && !(me.discardPool && me.discardPool.length)) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">弃牌堆为空,本街不可用(有人弃牌或公共牌被换下后才有货)</span></div>'; return; }
+        if (s.kind === 'active' && me.noActiveSkills) { html += '<div class="skillRow"><b>' + s.name + '</b> <span class="desc">「死皮赖脸」代价已生效: 本手内不能再使用主动技能</span></div>'; return; }
         var params = s.kind === 'defense' ? '<span class="small">无目标,提交后本街生效</span>' : skillParamsHtml(s.key, opps, view);
         html += '<div class="skillRow"><b>' + s.name + '</b>' + (s.kind === 'defense' ? ' <span class="desc">(防御)</span>' : '') + '<div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + params + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
       });
@@ -688,7 +703,17 @@
       return;
     }
     if (view.phase === 'betting') {
-      if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>' + (me.canAccuse ? '<p class="small">你有出千证据,将在轮到你时可指控</p>' : ''); return; }
+      if (!me.canAct) { panel.innerHTML = '<h4>下注阶段</h4><p class="small">等待 ' + ((view.players.find(function (p) { return p.id === view.actorId; }) || {}).name || '其他玩家') + ' 行动…</p>'; return; }
+      // v1.21 枪口逼牌待决: 先自选亮出一张底牌 (全桌可见, 本手有效), 亮完才能下注 (弃牌则不亮)
+      if (me.pendingReveal) {
+        var myCards = (me.hole || []).map(function (c, i) { return c.masked ? '🂠(被遮蔽)' : (c.str || ''); });
+        panel.innerHTML = '<h4>② 枪口逼牌 · 必须亮牌</h4><p>你被「枪口逼牌」指着: 先当众亮出一张底牌(由你自选),亮出的牌<b>本手内全桌可见</b>。亮完才能继续下注;直接弃牌则不用亮。</p>' +
+          '<div class="betBtns"><button class="primary" id="btnReveal0">亮出底牌1(' + esc(myCards[0] || '') + ')</button><button class="primary" id="btnReveal1">亮出底牌2(' + esc(myCards[1] || '') + ')</button>' + (me.noFold ? '<span class="small">🚫 本街被「赶尽杀绝」点名: 不能弃牌,必须亮牌</span>' : '<button id="btnFold3">弃牌(不亮)</button>') + '</div>';
+        $('btnReveal0').onclick = function () { myAction('reveal', { slot: 0 }); };
+        $('btnReveal1').onclick = function () { myAction('reveal', { slot: 1 }); };
+        var bf3 = $('btnFold3'); if (bf3) bf3.onclick = function () { myAction('bet', { type: 'fold' }); };
+        return;
+      }
       // v1.8 将计就计待决: 先二选一, 选完才能下注 (弃牌=默认保留)
       if (me.pendingChoice) {
         panel.innerHTML = '<h4>② 将计就计 · 待决选择</h4><p>你的「将计就计」已触发: 换牌已经发生。在你下注之前,选择保留换来的牌,还是换回自己的原牌——<b>只有你自己知道这个选择</b>,对方不会收到任何提示。不选直接弃牌则默认保留。</p>' +
@@ -701,21 +726,27 @@
       var call = me.callAmount;
       var meP2 = view.players.find(function (p) { return p.id === myId; });
       var allinTo = (meP2 ? meP2.streetBet : 0) + me.chips; // 全下到的总注额 (筹码), 文案按 BB 显示
+      // v1.21 以柔克刚: 本街被压制时不渲染加注控件 (引擎同口径拒绝 raise/超额全下), 只留过牌/跟注/弃牌
+      var raiseCtl = me.noRaise
+        ? '<span class="small">🚫 本街被「以柔克刚」压制: 不能加注</span>'
+        : '<input type="number" id="raiseAmt" value="' + bbNum(me.minRaiseTo) + '" min="' + bbNum(me.minRaiseTo) + '" step="0.5" style="width:100px"> BB' +
+          '<button id="btnRaise">加注到</button><button id="btnAllin">全下(' + fmtBB(allinTo) + ')</button>';
+      // v1.21 赶尽杀绝: 本街被公开禁止弃牌时不渲染弃牌按钮 (引擎同口径拒绝 fold), 只留跟注/让牌/加注
+      var foldBtn = me.noFold ? '<span class="small">🚫 本街被「赶尽杀绝」点名: 不能弃牌</span>' : '<button id="btnFold">弃牌</button>';
       var html2 = '<h4>② 你的行动</h4><div class="betBtns">' +
-        (me.canAccuse ? '<button class="accuse" id="btnAccuse">🚨 指控出千!</button>' : '') +
-        '<button id="btnFold">弃牌</button>' +
+        foldBtn +
         (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + fmtBB(call) + '</button>') +
-        '<input type="number" id="raiseAmt" value="' + bbNum(me.minRaiseTo) + '" min="' + bbNum(me.minRaiseTo) + '" step="0.5" style="width:100px"> BB' +
-        '<button id="btnRaise">加注到</button><button id="btnAllin">全下(' + fmtBB(allinTo) + ')</button></div>' +
-        '<p class="small">指控不消耗下注动作: 指控后仍可正常下注。跟注额 ' + fmtBB(call) + ',最小加注到 ' + fmtBB(me.minRaiseTo) + ';加注输入框单位为 BB(步进 0.5 BB)</p>';
+        raiseCtl + '</div>' +
+        '<p class="small">跟注额 ' + fmtBB(call) + ',最小加注到 ' + fmtBB(me.minRaiseTo) + ';加注输入框单位为 BB(步进 0.5 BB)</p>';
       panel.innerHTML = html2;
-      $('btnFold').onclick = function () { myAction('bet', { type: 'fold' }); };
+      var fb = $('btnFold'); if (fb) fb.onclick = function () { myAction('bet', { type: 'fold' }); };
       var ck = $('btnCheck'); if (ck) ck.onclick = function () { myAction('bet', { type: 'check' }); };
       var ca = $('btnCall'); if (ca) ca.onclick = function () { myAction('bet', { type: 'call' }); };
-      // 输入是 BB, 提交时换算回筹码给引擎 (引擎内部始终以筹码记账)
-      $('btnRaise').onclick = function () { myAction('bet', { type: 'raise', amount: Math.round((+$('raiseAmt').value) * curBB()) }); };
-      $('btnAllin').onclick = function () { myAction('bet', { type: 'allin' }); };
-      var ac = $('btnAccuse'); if (ac) ac.onclick = function () { myAction('bet', { type: 'accuse' }); };
+      if (!me.noRaise) {
+        // 输入是 BB, 提交时换算回筹码给引擎 (引擎内部始终以筹码记账)
+        $('btnRaise').onclick = function () { myAction('bet', { type: 'raise', amount: Math.round((+$('raiseAmt').value) * curBB()) }); };
+        $('btnAllin').onclick = function () { myAction('bet', { type: 'allin' }); };
+      }
       return;
     }
     if (view.phase === 'complete') { panel.innerHTML = '<h4>本手结束</h4><p class="small">' + esc(view.result ? view.result.message : '') + '</p>'; return; }
@@ -755,6 +786,42 @@
       return slotSel('p-slot') + ' 改点数为 <select id="p-rank">' + ranks + '</select>';
     }
     if (key === 'redraw') return '换掉 ' + slotSel('p-slot');
+    if (key === 'snipe') {
+      var marks = [];
+      (view.board || []).forEach(function (c) { marks.push({ uid: c.uid, label: '公共牌 ' + c.str }); });
+      ((view.me && view.me.hole) || []).forEach(function (c, i) { if (c && !c.masked) marks.push({ uid: c.uid, label: '我的底牌' + (i + 1) + ' ' + c.str }); });
+      if (!marks.length) return '<span class="small">暂无可标记的牌</span>';
+      return '标记 <select id="p-snipe">' + marks.map(function (m) { return '<option value="' + m.uid + '">' + esc(m.label) + '</option>'; }).join('') + '</select> <span class="small">(暗中追踪它本手的流向)</span>';
+    }
+    if (key === 'intuition') return '目标 ' + tgtSel('p-target') + ' <span class="small">(只感应结构: 成对/同花/含A, 不看具体牌面)</span>';
+    if (key === 'forceplay') return '目标 ' + tgtSel('p-target') + ' <span class="small">(公开: 逼他本街亮出一张底牌)</span>';
+    if (key === 'softpower') return '目标 ' + tgtSel('p-targetS') + ' <span class="small">(他本街不能加注, 且不知是谁所为)</span>';
+    if (key === 'stealseq') return '<span class="small">看牌堆顶三张的牌面与顺序(仅自己可见)</span>';
+    if (key === 'transplant') {
+      var bb = (view && view.board) || [];
+      if (!bb.length) return '<span class="small">翻前尚无公共牌,本街不可用</span>';
+      return '我的 ' + slotSel('p-myslot') + ' 与 公共牌 <select id="p-board">' + bb.map(function (c, i) { return '<option value="' + i + '">第' + (i + 1) + '张 ' + esc(c.str) + '</option>'; }).join('') + '</select> 暗中交换';
+    }
+    if (key === 'pierce') return '目标 ' + tgtSel('p-target') + ' <span class="small">(看穿他两张底牌中点数较高的一张完整牌面, 暗中进行)</span>';
+    if (key === 'ruthless') return '目标 ' + tgtSel('p-target') + ' <span class="small">(公开放话: 他本街不能弃牌)</span>';
+    if (key === 'impersonate') return '替身 ' + tgtSel('p-target') + ' <span class="small">(本手内你用技能时, 一切点名都报他; 效果与结算照常, 他不会收到任何提示)</span>';
+    if (key === 'bluffbet') return '<span class="small">本街你的加注在别人眼中显示为两倍(实际筹码不变, 街末揭晓); 本街不加注则落空</span>';
+    if (key === 'trap') return '目标 ' + tgtSel('p-target') + ' <span class="small">(暗中设局: 他下一街若发动主动技能, 一张底牌将被当众亮出)</span>';
+    if (key === 'ferrypath') return '<span class="small">把牌堆顶一张牌沉到底部(连你自己也不看)</span>';
+    if (key === 'scrapflip') return '换掉 ' + slotSel('p-slot') + ' <span class="small">(与弃牌堆随机一张交换, 换来哪张全凭运气; 弃牌堆为空时不可用 — 你看不见弃牌堆)</span>';
+    if (key === 'peeksneak') return '<span class="small">看牌堆顶两张</span> <select id="p-sneakswap"><option value="0">不换顺序</option><option value="1">对调上下</option></select>';
+    if (key === 'fogview') {
+      var fb = (view && view.board) || [];
+      if (!fb.length) return '<span class="small">翻前尚无公共牌,本街不可用</span>';
+      var fr = '';
+      for (var r2 = 2; r2 <= 14; r2++) fr += '<option value="' + r2 + '">' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[r2] || r2) + '</option>';
+      return '目标 ' + tgtSel('p-target') + ' 让他眼中的公共牌 <select id="p-board">' + fb.map(function (c, i) { return '<option value="' + i + '">第' + (i + 1) + '张 ' + esc(c.str) + '</option>'; }).join('') + '</select> 看起来像 <select id="p-fakerank">' + fr + '</select><select id="p-fakesuit"><option value="s">♠</option><option value="h">♥</option><option value="d">♦</option><option value="c">♣</option></select> <span class="small">(只骗他一个人, 本街有效)</span>';
+    }
+    if (key === 'resonance') {
+      var rb = (view && view.board) || [];
+      if (!rb.length) return '<span class="small">翻前尚无公共牌,本街不可用</span>';
+      return '感应公共牌 <select id="p-board">' + rb.map(function (c, i) { return '<option value="' + i + '">第' + (i + 1) + '张 ' + esc(c.str) + '</option>'; }).join('') + '</select> 的同点数牌在牌堆中的存量与分布';
+    }
     return '<span class="small">无参数</span>';
   }
   function submitSkillFromPanel(key) {
@@ -771,6 +838,15 @@
     if (key === 'swap') { skill.mySlot = +v('p-myslot'); skill.targetId = v('p-target'); skill.targetSlot = +v('p-tslot'); }
     if (key === 'forge') { skill.slot = +v('p-slot'); skill.newRank = +v('p-rank'); }
     if (key === 'redraw') { skill.slot = +v('p-slot'); }
+    if (key === 'snipe') { skill.cardUid = +v('p-snipe'); }
+    if (key === 'intuition' || key === 'forceplay') { skill.targetId = v('p-target'); }
+    if (key === 'softpower') { skill.targetId = v('p-targetS'); }
+    if (key === 'transplant') { skill.slot = +v('p-myslot'); skill.boardIdx = +v('p-board'); }
+    if (key === 'pierce' || key === 'ruthless' || key === 'impersonate' || key === 'trap') { skill.targetId = v('p-target'); }
+    if (key === 'scrapflip') { skill.slot = +v('p-slot'); }
+    if (key === 'peeksneak') { skill.swap = v('p-sneakswap') === '1'; }
+    if (key === 'fogview') { skill.targetId = v('p-target'); skill.boardIdx = +v('p-board'); skill.fakeRank = +v('p-fakerank'); skill.fakeSuit = v('p-fakesuit'); }
+    if (key === 'resonance') { skill.boardIdx = +v('p-board'); }
     myAction('skill', skill);
   }
 

@@ -41,13 +41,14 @@
 
   /* ============================================================
    * v6 理解层候选组件 (逐件独立开关、逐件单独验收; 开关由环境变量
-   * V6FLAGS 注入, 逗号分隔: def,acc,hor,tgt,frg,ctr。全部关闭时与
+   * V6FLAGS 注入, 逗号分隔: def,hor,tgt,frg,ctr。全部关闭时与
    * v4 正式版逐字节同构的行为):
    *   def 防御预置 EV 化: 预置期望拦截收益 vs 留到下街的期望, 替代公式阈值
    *     (预置制口径; 21:46 预置取消后由 def2 取代, 本开关仅留档对照);
    *   def2 防御并入技能阶段统一选择: 防御作为候选技能与本街主动计划
    *     走同一 EV 比较 (最终口径: 无防御阶段, 每街至多一技能);
-   *   acc 指控时机 EV 化: 造牌者后续期望追加投入 vs 立即没收的锁定价值;
+   *   acc 指控时机 EV 化: 已随 v1.21 规则变更退役 (取消玩家主动指控,
+   *     改为荷官在证据成立时自动判罚, AI 不再有指控决策);
    *   hor 技能街预算规划: 剩余技能数 > 剩余技能街数时概率门技能必须出手;
    *   tgt 目标选择期望化: pickTarget 计分加入对手画像的期望变现因子;
    *   frg 造牌被抓概率精修: 按街道/摊牌倾向/承诺度估计每名对手的亮牌概率;
@@ -58,12 +59,12 @@
    * 零角色分支。
    * ============================================================ */
   /* v6 出货配置 (2026-12-04 总验收达标采纳, 报告 sim-results/understanding-v6.md):
-   * def2/acc/frg/ctr 常开; def (预置制, 已被规则变更淘汰)/hor/tgt
-   * (逐件验收未达标) 代码保留但常关, 与验收候选逐决策等价。 */
-  const V6FLAGS = ['def2', 'acc', 'frg', 'ctr'];
+   * def2/frg/ctr 常开; def (预置制, 已被规则变更淘汰)/hor/tgt
+   * (逐件验收未达标) 代码保留但常关, 与验收候选逐决策等价。
+   * (acc 已于 v1.21 随指控规则变更整体移除, 不再是开关项。) */
+  const V6FLAGS = ['def2', 'frg', 'ctr'];
   const F_DEF = V6FLAGS.indexOf('def') >= 0;
   const F_DEF2 = V6FLAGS.indexOf('def2') >= 0;
-  const F_ACC = V6FLAGS.indexOf('acc') >= 0;
   const F_HOR = V6FLAGS.indexOf('hor') >= 0;
   const F_TGT = V6FLAGS.indexOf('tgt') >= 0;
   const F_FRG = V6FLAGS.indexOf('frg') >= 0;
@@ -129,7 +130,7 @@
    *   - 目标偏移威胁在场时, 指向型大招价值打折, 不怕偏移的技能相对升值。
    * ============================================================ */
   const SKILL_KB = {
-    listen: { aim: 'opp', trace: 'notice', vsMe: 'info', reveal: 'rank' },
+    listen: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'rank' }, // 2026-12-05 用户口径: 听声暗中进行, 目标无提示 (原 trace:'notice' 是 v0.3 旧设计)
     swap: { aim: 'opp', trace: 'notice', vsMe: 'manip' },
     warning: { aim: 'self', trace: 'silent', vsMe: null, coverAll: true },
     peek: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'next', deckPeek: true },
@@ -155,11 +156,40 @@
     luck: { aim: 'self', trace: 'silent', vsMe: null, deflects: true },
     hypnosis: { aim: 'opp', trace: 'vague', vsMe: 'disrupt', offsets: true },
     blindfold: { aim: 'opp', trace: 'notice', vsMe: 'disrupt' },
-    aegis: { aim: 'self', trace: 'notice', vsMe: null }
+    aegis: { aim: 'self', trace: 'notice', vsMe: null },
+    // v1.21 新角色: 属性口径与既有技能同框架 (类别/目标形态/揭示内容), 不开专属通道
+    snipe: { aim: 'self', trace: 'silent', vsMe: null }, // 标记的是牌不是人: 对任何玩家都构不成来袭
+    forceplay: { aim: 'opp', trace: 'public', vsMe: 'disrupt' },
+    killerinstinct: { aim: 'self', trace: 'silent', vsMe: null },
+    intuition: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'structure' },
+    softpower: { aim: 'opp', trace: 'vague', vsMe: 'disrupt' },
+    stillness: { aim: 'self', trace: 'silent', vsMe: null },
+    stealseq: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'sequence', deckPeek: true },
+    transplant: { aim: 'field', trace: 'silent', vsMe: null, needsBoard: true }, // 换的是自己的牌与公共牌, 不指向任何玩家
+    counterintel: { aim: 'self', trace: 'silent', vsMe: null },
+    // v1.21 第二批: 同框架登记 (类别/目标形态/揭示内容), 不开专属通道
+    pierce: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'full' }, // 完整牌面情报: 权益模拟按精确牌约束
+    ruthless: { aim: 'opp', trace: 'public', vsMe: 'disrupt' },
+    vindictive: { aim: 'self', trace: 'notice', vsMe: null },
+    impersonate: { aim: 'opp', trace: 'silent', vsMe: null }, // 目标是替身, 效果落在自己身上: 不构成来袭
+    bluffbet: { aim: 'self', trace: 'silent', vsMe: null }, // 只改自己下注的呈现, 不指向任何人
+    flee: { aim: 'self', trace: 'notice', vsMe: null },
+    trap: { aim: 'opp', trace: 'silent', vsMe: 'disrupt' }, // 设局暗中进行, 触发才公开
+    turnhost: { aim: 'self', trace: 'silent', vsMe: null },
+    ferrypath: { aim: 'field', trace: 'silent', vsMe: null },
+    scrapflip: { aim: 'self', trace: 'silent', vsMe: null }, // 换的是自己的牌与弃牌堆, 不指向任何玩家
+    peeksneak: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'sequence', deckPeek: true },
+    scoundrel: { aim: 'self', trace: 'silent', vsMe: null },
+    fogview: { aim: 'opp', trace: 'silent', vsMe: 'disrupt' }, // 被雾者无从察觉
+    swapdream: { aim: 'self', trace: 'silent', vsMe: null },
+    resonance: { aim: 'self', trace: 'silent', vsMe: null, reveal: 'census' }
   };
   const DEF_COVER = {
     warning: [], mindshield: ['manip'], counter: ['manip'], misdirect: ['manip'],
-    counterplay: ['manip'], bodyshield: ['manip'], decoy: ['info'], aegis: ['disrupt']
+    counterplay: ['manip'], bodyshield: ['manip'], decoy: ['info'], aegis: ['disrupt'],
+    stillness: ['disrupt'], counterintel: ['info'], // v1.21: 以静制动挡干扰 / 反间之计挡情报 (各挡本街第一个)
+    vindictive: ['manip'], flee: ['disrupt'], scoundrel: ['disrupt'], swapdream: ['info'],
+    turnhost: ['manip', 'disrupt'] // v1.21 第二批: 反客为主不抵消任何技能 — 列入覆盖仅为让防御 EV 估算计入其「情报+破防」收益, 折价系数在 DEF_FACTOR2 里对攻击方取 1.0 (不挡, 攻击不打折)
   };
   function skillReady(o, k) { return !o.skillsUsed[k] && !(o.sealed && o.sealed[k]); }
   /* 通用谓词: 任一对手是否持有满足 pred 的可用主动技能 (按技能属性查,
@@ -239,9 +269,9 @@
    *   替身娃娃 (挡侦查): 拿到的是假情报, 照假情报行动比没情报更糟 → 0.22;
    *   功力护罩 (挡干扰): 整街全挡 → 0.30。 */
   const DEF_FACTOR2 = {
-    manip: { mindshield: 0.30, counter: 0.30, bodyshield: 0.28, misdirect: 0.55, counterplay: 0.45 },
-    info: { decoy: 0.22 },
-    disrupt: { aegis: 0.30 }
+    manip: { mindshield: 0.30, counter: 0.30, bodyshield: 0.28, misdirect: 0.55, counterplay: 0.45, vindictive: 0.30, turnhost: 1.0 },
+    info: { decoy: 0.22, counterintel: 0.30, swapdream: 0.45 }, // v1.21 反间之计: 情报被截成空白 (无假情报误导, 比娃娃略轻); 真假如梦: 数据全真只是左右互换, 误导性介于娃娃与反间之间
+    disrupt: { aegis: 0.30, stillness: 0.30, flee: 0.30, scoundrel: 0.30, turnhost: 1.0 } // v1.21 以静制动: 只挡本街第一个干扰, 与护罩同量级折价; 反客为主不抵消 — 攻击方不打折 (系数 1.0)
   };
   function defenseFactorFor(o, cls) {
     const dk = defenseKindOf(o);
@@ -366,6 +396,13 @@
   var PREFLOP_EQ = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.502,0.309,0.22,0.177,0.154,0.142,0.136,0.125,0.502,0.309,0.22,0.177,0.154,0.142,0.136,0.125,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.323,0.19,0.141,0.114,0.089,0.072,0.06,0.063,0.37,0.239,0.188,0.151,0.124,0.122,0.107,0.102,0.535,0.339,0.244,0.191,0.173,0.149,0.14,0.125,0.535,0.339,0.244,0.191,0.173,0.149,0.14,0.125,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.335,0.2,0.149,0.113,0.101,0.08,0.072,0.069,0.361,0.254,0.178,0.16,0.139,0.118,0.11,0.098,0.358,0.227,0.166,0.128,0.108,0.091,0.076,0.083,0.383,0.264,0.213,0.16,0.156,0.136,0.135,0.113,0.567,0.365,0.265,0.203,0.176,0.142,0.138,0.126,0.567,0.365,0.265,0.203,0.176,0.142,0.138,0.126,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.338,0.211,0.161,0.122,0.103,0.084,0.078,0.064,0.379,0.244,0.194,0.156,0.132,0.123,0.104,0.112,0.364,0.232,0.172,0.133,0.112,0.092,0.091,0.08,0.396,0.269,0.213,0.18,0.164,0.142,0.128,0.124,0.39,0.261,0.185,0.153,0.133,0.112,0.095,0.088,0.414,0.283,0.222,0.182,0.156,0.155,0.134,0.117,0.606,0.399,0.29,0.215,0.184,0.157,0.153,0.138,0.606,0.399,0.29,0.215,0.184,0.157,0.153,0.138,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.34,0.204,0.145,0.107,0.095,0.081,0.07,0.061,0.376,0.247,0.189,0.157,0.14,0.119,0.099,0.092,0.365,0.23,0.17,0.136,0.111,0.1,0.085,0.075,0.391,0.267,0.204,0.177,0.145,0.131,0.109,0.108,0.375,0.251,0.179,0.144,0.113,0.1,0.091,0.085,0.408,0.276,0.23,0.198,0.166,0.151,0.122,0.121,0.398,0.257,0.201,0.161,0.129,0.117,0.099,0.094,0.426,0.305,0.24,0.202,0.167,0.156,0.14,0.128,0.632,0.428,0.321,0.248,0.206,0.181,0.15,0.145,0.632,0.428,0.321,0.248,0.206,0.181,0.15,0.145,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.347,0.208,0.143,0.107,0.087,0.072,0.063,0.053,0.374,0.252,0.189,0.143,0.13,0.103,0.103,0.098,0.362,0.221,0.168,0.124,0.1,0.085,0.074,0.063,0.403,0.254,0.189,0.161,0.144,0.12,0.108,0.103,0.39,0.24,0.175,0.138,0.116,0.091,0.082,0.077,0.422,0.288,0.218,0.188,0.168,0.141,0.12,0.112,0.399,0.261,0.202,0.157,0.126,0.111,0.09,0.082,0.439,0.297,0.225,0.198,0.17,0.156,0.134,0.114,0.429,0.299,0.212,0.175,0.141,0.118,0.104,0.096,0.445,0.314,0.255,0.205,0.189,0.168,0.142,0.138,0.664,0.468,0.348,0.257,0.217,0.191,0.167,0.153,0.664,0.468,0.348,0.257,0.217,0.191,0.167,0.153,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.372,0.218,0.15,0.115,0.093,0.075,0.062,0.055,0.411,0.257,0.191,0.151,0.142,0.125,0.1,0.096,0.372,0.216,0.163,0.123,0.092,0.075,0.064,0.055,0.406,0.258,0.196,0.159,0.132,0.119,0.1,0.096,0.385,0.242,0.178,0.128,0.102,0.091,0.071,0.071,0.427,0.278,0.207,0.171,0.142,0.122,0.118,0.103,0.405,0.261,0.189,0.152,0.117,0.107,0.095,0.075,0.46,0.293,0.236,0.194,0.162,0.144,0.126,0.12,0.425,0.291,0.217,0.166,0.135,0.113,0.1,0.091,0.474,0.32,0.25,0.202,0.178,0.154,0.146,0.137,0.455,0.298,0.231,0.19,0.152,0.135,0.123,0.095,0.49,0.339,0.27,0.213,0.203,0.165,0.154,0.138,0.698,0.483,0.375,0.306,0.24,0.199,0.17,0.168,0.698,0.483,0.375,0.306,0.24,0.199,0.17,0.168,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.396,0.23,0.158,0.127,0.094,0.087,0.068,0.053,0.421,0.27,0.205,0.167,0.144,0.125,0.111,0.106,0.399,0.231,0.171,0.133,0.102,0.08,0.066,0.06,0.439,0.28,0.215,0.17,0.139,0.13,0.118,0.101,0.407,0.25,0.172,0.131,0.111,0.082,0.075,0.065,0.434,0.269,0.205,0.169,0.151,0.138,0.117,0.103,0.433,0.262,0.191,0.147,0.117,0.097,0.085,0.074,0.443,0.301,0.232,0.188,0.155,0.137,0.125,0.112,0.443,0.281,0.21,0.173,0.136,0.115,0.098,0.089,0.483,0.319,0.246,0.196,0.178,0.147,0.134,0.125,0.468,0.308,0.23,0.176,0.148,0.135,0.108,0.1,0.497,0.335,0.262,0.222,0.186,0.178,0.149,0.131,0.488,0.335,0.251,0.184,0.161,0.146,0.124,0.106,0.521,0.367,0.287,0.228,0.2,0.173,0.156,0.15,0.722,0.543,0.406,0.33,0.27,0.221,0.192,0.183,0.722,0.543,0.406,0.33,0.27,0.221,0.192,0.183,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.419,0.25,0.171,0.128,0.1,0.086,0.067,0.065,0.444,0.278,0.218,0.176,0.153,0.126,0.118,0.104,0.428,0.252,0.18,0.146,0.102,0.096,0.077,0.067,0.471,0.287,0.223,0.179,0.151,0.135,0.124,0.114,0.436,0.27,0.193,0.134,0.11,0.091,0.084,0.067,0.465,0.313,0.221,0.189,0.159,0.134,0.112,0.114,0.432,0.275,0.195,0.145,0.123,0.101,0.09,0.076,0.467,0.309,0.229,0.192,0.161,0.136,0.128,0.108,0.468,0.295,0.201,0.164,0.136,0.113,0.095,0.086,0.482,0.336,0.25,0.194,0.176,0.154,0.134,0.123,0.485,0.31,0.226,0.18,0.152,0.128,0.109,0.092,0.503,0.344,0.268,0.215,0.19,0.17,0.143,0.139,0.501,0.333,0.246,0.211,0.169,0.144,0.122,0.111,0.518,0.361,0.29,0.247,0.216,0.173,0.153,0.144,0.519,0.373,0.276,0.221,0.186,0.163,0.145,0.122,0.531,0.385,0.308,0.256,0.218,0.207,0.177,0.163,0.745,0.583,0.45,0.358,0.301,0.248,0.214,0.186,0.745,0.583,0.45,0.358,0.301,0.248,0.214,0.186,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.456,0.264,0.184,0.14,0.119,0.094,0.081,0.065,0.467,0.307,0.225,0.184,0.161,0.134,0.125,0.104,0.453,0.279,0.194,0.143,0.12,0.099,0.083,0.073,0.492,0.318,0.232,0.185,0.162,0.145,0.127,0.108,0.469,0.279,0.209,0.152,0.131,0.105,0.086,0.079,0.503,0.328,0.233,0.194,0.163,0.152,0.133,0.114,0.467,0.299,0.206,0.156,0.128,0.109,0.088,0.082,0.498,0.335,0.244,0.205,0.165,0.154,0.13,0.12,0.479,0.283,0.219,0.157,0.137,0.11,0.098,0.082,0.496,0.333,0.242,0.205,0.174,0.148,0.138,0.114,0.512,0.318,0.236,0.188,0.153,0.126,0.104,0.086,0.528,0.36,0.278,0.223,0.183,0.166,0.145,0.138,0.518,0.339,0.254,0.199,0.167,0.141,0.128,0.098,0.529,0.375,0.299,0.235,0.208,0.19,0.16,0.146,0.536,0.36,0.278,0.219,0.192,0.159,0.137,0.115,0.556,0.403,0.319,0.278,0.22,0.188,0.18,0.162,0.557,0.386,0.32,0.251,0.204,0.188,0.172,0.142,0.574,0.422,0.342,0.272,0.239,0.213,0.197,0.183,0.783,0.616,0.493,0.408,0.346,0.288,0.247,0.228,0.783,0.616,0.493,0.408,0.346,0.288,0.247,0.228,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.48,0.281,0.2,0.147,0.117,0.104,0.088,0.072,0.497,0.317,0.231,0.211,0.168,0.145,0.133,0.112,0.479,0.296,0.213,0.164,0.13,0.109,0.091,0.08,0.505,0.329,0.262,0.206,0.167,0.145,0.134,0.124,0.493,0.311,0.214,0.157,0.13,0.116,0.094,0.086,0.507,0.34,0.251,0.2,0.178,0.15,0.13,0.126,0.5,0.316,0.227,0.17,0.142,0.112,0.098,0.083,0.529,0.34,0.268,0.216,0.174,0.156,0.138,0.123,0.506,0.319,0.236,0.179,0.149,0.116,0.094,0.083,0.543,0.368,0.274,0.217,0.185,0.149,0.139,0.135,0.523,0.32,0.242,0.188,0.146,0.13,0.103,0.093,0.542,0.373,0.279,0.225,0.186,0.166,0.142,0.144,0.533,0.34,0.258,0.206,0.184,0.141,0.126,0.1,0.567,0.403,0.283,0.24,0.21,0.19,0.17,0.142,0.552,0.377,0.271,0.22,0.189,0.162,0.15,0.117,0.579,0.413,0.322,0.261,0.23,0.193,0.181,0.158,0.572,0.402,0.305,0.254,0.211,0.18,0.164,0.142,0.596,0.428,0.341,0.296,0.252,0.226,0.19,0.181,0.594,0.401,0.326,0.277,0.227,0.197,0.172,0.158,0.605,0.436,0.363,0.302,0.264,0.223,0.212,0.201,0.8,0.649,0.536,0.444,0.376,0.323,0.289,0.239,0.8,0.649,0.536,0.444,0.376,0.323,0.289,0.239,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.509,0.307,0.206,0.173,0.148,0.125,0.1,0.081,0.525,0.355,0.261,0.217,0.183,0.154,0.131,0.127,0.512,0.329,0.227,0.18,0.137,0.114,0.104,0.092,0.54,0.359,0.247,0.222,0.175,0.171,0.146,0.13,0.515,0.334,0.236,0.189,0.156,0.118,0.102,0.099,0.544,0.363,0.275,0.216,0.196,0.165,0.155,0.13,0.53,0.337,0.248,0.188,0.147,0.121,0.114,0.096,0.569,0.379,0.287,0.226,0.195,0.17,0.143,0.136,0.553,0.33,0.262,0.195,0.157,0.139,0.113,0.096,0.565,0.373,0.282,0.232,0.2,0.169,0.154,0.138,0.556,0.366,0.266,0.197,0.173,0.137,0.125,0.101,0.578,0.377,0.296,0.243,0.207,0.183,0.157,0.135,0.559,0.372,0.28,0.214,0.165,0.156,0.121,0.104,0.58,0.392,0.304,0.248,0.219,0.189,0.163,0.155,0.568,0.402,0.289,0.222,0.207,0.164,0.144,0.113,0.607,0.422,0.334,0.27,0.233,0.199,0.181,0.162,0.607,0.422,0.323,0.259,0.22,0.186,0.159,0.142,0.618,0.443,0.37,0.304,0.259,0.227,0.212,0.18,0.599,0.425,0.338,0.277,0.229,0.208,0.185,0.156,0.612,0.458,0.375,0.313,0.271,0.23,0.208,0.199,0.612,0.451,0.356,0.274,0.264,0.22,0.197,0.175,0.631,0.475,0.381,0.311,0.274,0.256,0.222,0.202,0.825,0.692,0.578,0.493,0.429,0.381,0.322,0.291,0.825,0.692,0.578,0.493,0.429,0.381,0.322,0.291,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.543,0.35,0.258,0.196,0.168,0.142,0.113,0.099,0.57,0.38,0.3,0.25,0.211,0.182,0.154,0.146,0.56,0.356,0.262,0.202,0.172,0.148,0.12,0.111,0.577,0.404,0.302,0.253,0.208,0.184,0.17,0.155,0.566,0.38,0.272,0.215,0.182,0.15,0.126,0.113,0.596,0.403,0.303,0.265,0.216,0.188,0.17,0.15,0.568,0.378,0.273,0.215,0.179,0.154,0.125,0.113,0.581,0.409,0.318,0.266,0.228,0.189,0.177,0.159,0.59,0.378,0.275,0.218,0.173,0.149,0.126,0.11,0.61,0.406,0.312,0.245,0.225,0.191,0.171,0.151,0.587,0.397,0.287,0.227,0.186,0.15,0.131,0.114,0.598,0.44,0.32,0.266,0.222,0.195,0.181,0.16,0.602,0.406,0.296,0.234,0.185,0.164,0.141,0.122,0.612,0.437,0.347,0.275,0.229,0.204,0.172,0.153,0.627,0.412,0.3,0.241,0.209,0.175,0.146,0.132,0.634,0.448,0.346,0.266,0.236,0.207,0.191,0.169,0.637,0.441,0.336,0.279,0.234,0.199,0.164,0.155,0.642,0.47,0.366,0.316,0.261,0.23,0.207,0.189,0.647,0.462,0.331,0.285,0.236,0.217,0.186,0.15,0.652,0.486,0.386,0.319,0.271,0.241,0.222,0.204,0.648,0.461,0.382,0.299,0.253,0.231,0.199,0.178,0.643,0.488,0.395,0.327,0.289,0.255,0.23,0.217,0.658,0.478,0.389,0.32,0.285,0.238,0.22,0.193,0.661,0.507,0.413,0.36,0.315,0.284,0.251,0.222,0.863,0.737,0.633,0.559,0.49,0.443,0.398,0.347,0.863,0.737,0.633,0.559,0.49,0.443,0.398,0.347];
 
   /* ================= 情报收集 (技能信息并入权益计算) ================= */
+  /* v1.21 雾里看花: 决策者眼中的公共牌 — 被雾者本人按假面读牌 (与真人玩家
+   * 看 getView 的口径一致); 其他人读真实牌面。这是雾里看花对 AI 生效的唯一通道,
+   * 权益模拟 (equityMC/equityPro) 统一经此函数取公共牌编码。 */
+  function seenBoardCodes(e, p) {
+    return e.board.map(c => (p.viewFog && p.viewFog.street === e.street && p.viewFog.uid === c.uid)
+      ? codeOf({ rank: p.viewFog.rank, suit: p.viewFog.suit }) : codeOf(c));
+  }
   function collectKnown(e, p) {
     const fixed = {};   // boardIdx -> code: 已知的未来公共牌 (透视=下一张, 预言=转牌/河牌位)
     const oppFix = {};  // playerId -> {rank} | {suit}: 听声/记号得到的对手底牌约束
@@ -379,10 +416,31 @@
         const cd = parseCardId(it.cardId);
         const idx = it.pos === 'river' ? 4 : 3;
         if (cd != null && idx >= e.board.length && fixed[idx] == null) fixed[idx] = cd;
+      } else if (it.kind === 'stealseq') {
+        // v1.21 窃取牌序: 牌堆顶三张按「记录时公共牌数 + 偏移」落位 (与透视/预言同口径)
+        (it.cards || []).forEach((cid, i) => {
+          const cd = parseCardId(cid);
+          const idx = (it.boardLen || 0) + i;
+          if (cd != null && idx >= e.board.length && idx <= 4 && fixed[idx] == null) fixed[idx] = cd;
+        });
+      } else if (it.kind === 'peeksneak') {
+        // v1.21 小偷小摸: 顶两张落位口径同窃取牌序 (cards 为 {cardId} 对象数组)
+        (it.cards || []).forEach((cobj, i) => {
+          const cd = parseCardId(cobj && cobj.cardId);
+          const idx = (it.boardLen || 0) + i;
+          if (cd != null && idx >= e.board.length && idx <= 4 && fixed[idx] == null) fixed[idx] = cd;
+        });
+      } else if (it.kind === 'pierce') {
+        // v1.21 一眼穿心: 对手一张底牌的完整牌面 — 精确牌约束 (该牌同时计入 dead, 不在牌堆里)
+        const cd = parseCardId(it.card);
+        if (cd != null) { oppFix[it.targetId] = { exact: cd }; dead.add(cd); }
       } else if (it.kind === 'listen') {
         oppFix[it.targetId] = { rank: it.rank };
       } else if (it.kind === 'markeye') {
         oppFix[it.targetId] = { suit: it.suit };
+      } else if (it.kind === 'intuition') {
+        // v1.21 直觉感应: 对手底牌的结构约束 (成对/同花/含A), 权益模拟按约束抽样
+        oppFix[it.targetId] = { structure: { pair: !!it.pair, suited: !!it.suited, ace: !!it.ace } };
       } else if (it.kind === 'eavesdrop') {
         const cd = parseCardId(it.cardId);
         if (cd != null) dead.add(cd);
@@ -413,7 +471,7 @@
     iters = iters || (e.street >= 3 ? 220 : 150);
     const masked = p.maskedSlots || {};
     const myCodes = p.hole.map(codeOf);
-    const boardCodes = e.board.map(codeOf);
+    const boardCodes = seenBoardCodes(e, p); // v1.21: 被雾里看花蒙蔽时按假面读公共牌
     const excluded = new Set();
     myCodes.forEach((c, i) => { if (!masked[i]) excluded.add(c); });
     boardCodes.forEach(c => excluded.add(c));
@@ -450,7 +508,16 @@
       for (const o of opps) {
         let c1, c2;
         const fx = known.oppFix[o.id];
-        if (fx && fx.rank != null) { c1 = drawWhere(c => (c >> 2) + 2 === fx.rank); c2 = draw(); }
+        if (fx && fx.structure) {
+          // v1.21 结构约束: 有界拒绝采样 (抽到的两张须同时满足成对/同花/含A 三项), 超限则用最后一组
+          const st = fx.structure;
+          const match = (a, b) => ((a >> 2) === (b >> 2)) === st.pair && ((a & 3) === (b & 3)) === st.suited &&
+            (((a >> 2) + 2 === 14) || ((b >> 2) + 2 === 14)) === st.ace;
+          let tries = 0;
+          do { c1 = draw(); c2 = draw(); tries++; } while (tries < 8 && !match(c1, c2));
+        }
+        else if (fx && fx.exact != null) { c1 = fx.exact; c2 = draw(); } // 一眼穿心: 一张底牌已确知, 另一张照常抽 (精确牌已在 excluded/dead 中, 不会重复)
+        else if (fx && fx.rank != null) { c1 = drawWhere(c => (c >> 2) + 2 === fx.rank); c2 = draw(); }
         else if (fx && fx.suit) { const si = SUIT_IDX[fx.suit]; c1 = drawWhere(c => (c & 3) === si); c2 = draw(); }
         else { c1 = draw(); c2 = draw(); }
         op7[0] = c1; op7[1] = c2;
@@ -474,7 +541,8 @@
       p.hole.map(c => c.uid + ':' + c.rank + c.suit).join(',') + '|' +
       e.board.map(c => c.uid).join(',') + '|' +
       e.activePlayers().map(x => x.id).join(',') + '|' +
-      (p.intel || []).filter(i => !i.stale).map(i => i.kind + (i.cardId || '') + (i.targetId || '') + (i.rank || '') + (i.suit || '')).join(',') + '|' +
+      (p.intel || []).filter(i => !i.stale).map(i => i.kind + (i.cardId || '') + (i.targetId || '') + (i.rank || '') + (i.suit || '') +
+        (i.cards ? i.cards.map(c => (c && c.cardId) || c).join('') : '') + (i.pair != null ? 'P' + (i.pair ? 1 : 0) + (i.suited ? 1 : 0) + (i.ace ? 1 : 0) : '')).join(',') + '|' +
       Object.keys(p.maskedSlots || {}).join(',');
     if (_eqCache.map.has(key)) return _eqCache.map.get(key);
     const v = equityMC(e, p, rnd, iters);
@@ -937,7 +1005,7 @@
     }
     iters = iters || (e.street >= 3 ? 400 : 260);
     const masked = opts.holeCodes ? {} : (p.maskedSlots || {});
-    const boardCodes = e.board.map(codeOf);
+    const boardCodes = seenBoardCodes(e, p); // v1.21: 被雾里看花蒙蔽时按假面读公共牌
     const excluded = new Set();
     myCodes.forEach((c, i) => { if (!masked[i]) excluded.add(c); });
     boardCodes.forEach(c => excluded.add(c));
@@ -1276,6 +1344,90 @@
       if (!roll(0.90, 0.85, 0.85)) return null;
       return { type: 'prophecy', pos: street === 2 ? 'river' : (rnd() < 0.65 ? 'river' : 'turn') };
     }
+    /* v1.21 新情报: 结构感应走通用情报目标选择 (reveal=structure → 筹码基准);
+     * 窃取牌序与透视同族 (越早拿越值钱); 狙击标记越早标追踪窗口越长 —
+     * 优先标记台面最大的一张公共牌 (最可能成为换牌/换景/回收的焦点),
+     * 翻前改为标记自己较大的一张底牌 (防自己的牌被换走后失联)。 */
+    function planIntuition() { return roll(0.88, 0.80, 0.85) ? planInfoOpp('intuition') : null; }
+    function planStealseq() { return roll(0.95, 0.85, 0.80) ? { type: 'stealseq' } : null; }
+    function planSnipe() {
+      if (!roll(0.85, 0.60, 0.40)) return null;
+      if (e.board.length) {
+        let bi = 0;
+        for (let i = 1; i < e.board.length; i++) if (e.board[i].rank > e.board[bi].rank) bi = i;
+        return { type: 'snipe', cardUid: e.board[bi].uid };
+      }
+      const bs = p.hole[0].rank >= p.hole[1].rank ? 0 : 1;
+      return { type: 'snipe', cardUid: p.hole[bs].uid };
+    }
+    /* v1.21 移花接木: 换牌不改变「自己可用的牌集合」(底牌∪公共牌恒等), 牌力
+     * 评估器永远看不出收益 — 它的真实价值在剥夺: 把对全桌 (尤其对手) 最有
+     * 用的公共牌收进自己手里 (对手从此用不到它), 同时把自己最没用的一张
+     * 底牌放上台面。启发式: 送出最差的一张底牌 (不拆对、不送与留牌同花的),
+     * 目标公共牌按「点数高 + 与其他公共牌成对 (拆三条/葫芦潜力) + 与留牌
+     * 同花」计分, 达标才出手。 */
+    function planTransplant() {
+      if (e.board.length < 3 || rnd() >= 0.85) return null;
+      const w = worstSlot(p);
+      const give = p.hole[w], keep = p.hole[1 - w];
+      if (give.rank === keep.rank) return null; // 不拆自己的对子
+      let best = null;
+      for (let bi = 0; bi < e.board.length; bi++) {
+        const b = e.board[bi];
+        const pairsBoard = e.board.some((c, i) => i !== bi && c.rank === b.rank);
+        const gain = b.rank - give.rank + (pairsBoard ? 5 : 0) + (b.suit === keep.suit ? 1 : 0);
+        if (!best || gain > best.gain) best = { boardIdx: bi, gain: gain, pairsBoard: pairsBoard };
+      }
+      if (best && (best.pairsBoard || best.gain >= 4) && rnd() < 0.6) return { type: 'transplant', slot: w, boardIdx: best.boardIdx };
+      return null;
+    }
+
+    /* ---- v1.21 第二批计划 ----
+     * 一眼穿心: 完整牌面情报, 目标基准与点数情报同族 (筹码最厚者的大牌最值钱);
+     * 心有灵犀: 有公共牌才可用, 挑点数最高的一张问存量 (高张的余量最影响跟注决策);
+     * 小偷小摸: 与窃取牌序同族的牌堆情报 — 对调与否按「下一张对我方牌面的帮助」
+     * 粗评 (点数 + 与公共牌/底牌的成对/同花潜力), 第二张明显更好才换;
+     * 暗度陈仓: 主要价值是搅乱对手的牌序情报 — 桌上有未用 deckPeek 技能时出手,
+     * 否则低频随机搅局; 狐假虎威: 越早借名越能覆盖本手后续技能的点名, 翻前出手,
+     * 替身挑筹码最厚者 (名头最唬人); 虚张声势: 筹码深、本街有加注空间时出手
+     * (下注大脑是否真加注由其自身判断, 技能只负责把声势做大);
+     * 烂牌翻身: 弃牌堆非空且自己最差一张够烂时闭眼捞 (期望为正的随机重抽)。 */
+    function planPierce() { return roll(0.85, 0.80, 0.85) ? planInfoOpp('pierce') : null; }
+    function planResonance() {
+      if (!e.board.length || !roll(0, 0.75, 0.70)) return null;
+      let bi = 0;
+      for (let i = 1; i < e.board.length; i++) if (e.board[i].rank > e.board[bi].rank) bi = i;
+      return { type: 'resonance', boardIdx: bi };
+    }
+    function planPeeksneak() {
+      if (!roll(0.90, 0.80, 0.70)) return null;
+      const n = e.deck.length;
+      if (n < 2) return { type: 'peeksneak', swap: false };
+      const c1 = e.deck[n - 1], c2 = e.deck[n - 2];
+      const help = c => c.rank + (e.board.some(b => b.rank === c.rank) ? 6 : 0) +
+        (p.hole.some(h => h.rank === c.rank) ? 5 : 0) + (p.hole.some(h => h.suit === c.suit) ? 1 : 0);
+      return { type: 'peeksneak', swap: help(c2) > help(c1) + 2 };
+    }
+    function planFerrypath() {
+      let pr = 0.18;
+      if (anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].deckPeek)) pr = 0.65; // 有人靠牌序情报吃饭时, 沉底最值钱
+      return rnd() < pr ? { type: 'ferrypath' } : null;
+    }
+    function planImpersonate() {
+      if (street !== 0 || rnd() >= 0.55) return null;
+      const t = pickTarget(e, p, rnd, { cls: 'info', base: 'chips' });
+      return t ? { type: 'impersonate', targetId: t.id } : null;
+    }
+    function planBluffbet() {
+      if (street > 1 || p.chips < 30 * e.bigBlind) return null;
+      return rnd() < 0.5 ? { type: 'bluffbet' } : null;
+    }
+    function planScrapflip() {
+      if (!discardPoolOf(e).length) return null;
+      const w = worstSlot(p);
+      if ((p.hole[w].rank <= 7 || eq < 0.40) && rnd() < 0.75) return { type: 'scrapflip', slot: w };
+      return null;
+    }
 
     /* ---- 抢先手干扰: 催眠挑本街最可能出手者 (剩余威胁总量最大);
      * 凝视只给真有操控威胁的人 (对方操控已用完时凝视纯属浪费) ---- */
@@ -1349,6 +1501,26 @@
       if (has('seal')) { const sv = sealTarget(e, p, rnd); if (sv) cands.push({ kind: 'seal', score: sv.v, sv: sv }); }
       if (has('dreamfog')) { const ft = fogTarget(); if (ft) cands.push({ kind: 'dreamfog', score: 4.1, t: ft }); }
       if (has('blindfold')) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'invested' }); if (t) cands.push({ kind: 'blindfold', score: 3.4, t: t }); }
+      /* v1.21 枪口逼牌: 逼投入最深者亮牌 (信息+压迫双收益) 3.9; 以柔克刚:
+       * 压剩余威胁最大者的加注权 (拆其进攻节奏) 3.6 — 与既有干扰同池仲裁 */
+      if (has('forceplay')) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'invested' }); if (t) cands.push({ kind: 'forceplay', score: 3.9, t: t }); }
+      if (has('softpower')) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'threat' }); if (t) cands.push({ kind: 'softpower', score: 3.6, t: t }); }
+      /* v1.21 第二批干扰同池仲裁: 赶尽杀绝 3.8 (封退路, 挑投入最深者 — 他越陷越深越不舍得弃);
+       * 请君入瓮 3.7 (只在翻前/翻牌设局 — 转牌设的局在河牌没有技能街, 永远触发不了; 挑剩余威胁最大者);
+       * 雾里看花 3.5 (需公共牌; 挑投入最深者, 把对他最关键的一张公共牌换成一张废牌假面) */
+      if (has('ruthless')) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'invested' }); if (t) cands.push({ kind: 'ruthless', score: 3.8, t: t }); }
+      if (has('trap') && street <= 1) { const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'threat' }); if (t) cands.push({ kind: 'trap', score: 3.7, t: t }); }
+      if (has('fogview') && e.board.length) {
+        const t = pickTarget(e, p, rnd, { cls: 'disrupt', base: 'invested' });
+        if (t) {
+          let bi = 0;
+          for (let i = 1; i < e.board.length; i++) if (e.board[i].rank > e.board[bi].rank) bi = i;
+          const suitsOnBoard = {};
+          for (const b of e.board) suitsOnBoard[b.suit] = true;
+          const fakeSuit = ['s', 'h', 'd', 'c'].find(s => !suitsOnBoard[s]) || e.board[bi].suit;
+          cands.push({ kind: 'fogview', score: 3.5, t: t, fog: { boardIdx: bi, fakeRank: 2, fakeSuit: fakeSuit } });
+        }
+      }
       if (!cands.length) return null;
       cands.sort((a, b) => b.score - a.score);
       const top = cands[0];
@@ -1364,6 +1536,16 @@
           if (roll(0.85, 0.92, 0.95)) return { type: 'seal', targetId: c.sv.targetId, skillKey: c.sv.skillKey };
         } else if (c.kind === 'dreamfog') {
           if (rnd() < 0.93) return { type: 'dreamfog', targetId: c.t.id };
+        } else if (c.kind === 'forceplay') {
+          if (roll(0.60, 0.90, 0.90)) return { type: 'forceplay', targetId: c.t.id };
+        } else if (c.kind === 'softpower') {
+          if (roll(0.55, 0.85, 0.90)) return { type: 'softpower', targetId: c.t.id };
+        } else if (c.kind === 'ruthless') {
+          if (roll(0.55, 0.85, 0.90)) return { type: 'ruthless', targetId: c.t.id };
+        } else if (c.kind === 'trap') {
+          if (roll(0.60, 0.85, 0)) return { type: 'trap', targetId: c.t.id };
+        } else if (c.kind === 'fogview') {
+          if (roll(0, 0.80, 0.85)) return { type: 'fogview', targetId: c.t.id, boardIdx: c.fog.boardIdx, fakeRank: c.fog.fakeRank, fakeSuit: c.fog.fakeSuit };
         } else if (roll(0.50, 0.92, 0.92)) {
           return { type: 'blindfold', targetId: c.t.id, slot: ri(rnd, 2) };
         }
@@ -1456,6 +1638,38 @@
           return tC ? { type: 'observe', targetId: tC.id } : null;
         case 'peek': return { type: 'peek' };
         case 'prophecy': return { type: 'prophecy', pos: 'river' };
+        case 'stealseq': return { type: 'stealseq' };
+        case 'intuition': return tC ? { type: 'intuition', targetId: tC.id } : null;
+        case 'snipe': {
+          if (e.board.length) {
+            let bi = 0;
+            for (let i = 1; i < e.board.length; i++) if (e.board[i].rank > e.board[bi].rank) bi = i;
+            return { type: 'snipe', cardUid: e.board[bi].uid };
+          }
+          return { type: 'snipe', cardUid: p.hole[p.hole[0].rank >= p.hole[1].rank ? 0 : 1].uid };
+        }
+        case 'forceplay': return tC ? { type: 'forceplay', targetId: tC.id } : null;
+        case 'softpower': return tC ? { type: 'softpower', targetId: tC.id } : null;
+        case 'pierce': return tC ? { type: 'pierce', targetId: tC.id } : null;
+        case 'ruthless': return tC ? { type: 'ruthless', targetId: tC.id } : null;
+        case 'trap': return street <= 1 && tC ? { type: 'trap', targetId: tC.id } : null;
+        case 'fogview': {
+          if (!e.board.length || !tC) return null;
+          let bi = 0;
+          for (let i = 1; i < e.board.length; i++) if (e.board[i].rank > e.board[bi].rank) bi = i;
+          return { type: 'fogview', targetId: tC.id, boardIdx: bi, fakeRank: 2, fakeSuit: e.board[bi].suit };
+        }
+        case 'resonance': return e.board.length ? { type: 'resonance', boardIdx: 0 } : null;
+        case 'peeksneak': { const pp = planPeeksneak(); return pp || { type: 'peeksneak', swap: false }; }
+        case 'ferrypath': return { type: 'ferrypath' };
+        case 'impersonate': return tC ? { type: 'impersonate', targetId: tC.id } : null;
+        case 'bluffbet': return { type: 'bluffbet' };
+        case 'scrapflip': return discardPoolOf(e).length ? { type: 'scrapflip', slot: worstSlot(p) } : null;
+        case 'transplant': {
+          const tp = planTransplant();
+          if (tp) return tp;
+          return e.board.length ? { type: 'transplant', slot: worstSlot(p), boardIdx: 0 } : null;
+        }
         case 'dreamfog': return tC ? { type: 'dreamfog', targetId: tC.id } : null;
         case 'seal': { const sv = sealTarget(e, p, rnd); return sv ? { type: 'seal', targetId: sv.targetId, skillKey: sv.skillKey } : null; }
         case 'blindfold': return tC ? { type: 'blindfold', targetId: tC.id, slot: ri(rnd, 2) } : null;
@@ -1483,19 +1697,30 @@
     }
 
     /* ---- 主流程: 按属性推导的组序依次尝试 ---- */
+    if (has('impersonate')) { const a = planImpersonate(); if (a) return a; }
     if (has('hypnosis')) { const a = planHypnosis(); if (a) return a; }
     if (has('deathstare')) { const a = planDeathstare(); if (a) return a; }
     if (has('listen')) { const a = planListen(); if (a) return a; }
     if (has('markeye')) { const a = planMarkeye(); if (a) return a; }
+    if (has('intuition')) { const a = planIntuition(); if (a) return a; }
+    if (has('pierce')) { const a = planPierce(); if (a) return a; }
+    if (has('stealseq')) { const a = planStealseq(); if (a) return a; }
+    if (has('peeksneak')) { const a = planPeeksneak(); if (a) return a; }
+    if (has('snipe')) { const a = planSnipe(); if (a) return a; }
     if (has('peek')) { const a = planPeek(); if (a) return a; }
     if (has('prophecy')) { const a = planProphecy(); if (a) return a; }
+    if (has('resonance')) { const a = planResonance(); if (a) return a; }
+    if (has('bluffbet')) { const a = planBluffbet(); if (a) return a; }
     { const a = planDisruptValue(); if (a) return a; }
     if (has('recycle')) { const a = planRecycle(); if (a) return a; }
     if (has('swap')) { const a = planSwap(); if (a) return a; }
     if (has('forge')) { const a = planForgeAct(); if (a) return a; }
     if (has('redraw')) { const a = planRedraw(); if (a) return a; }
     if (has('boardswap')) { const a = planBoardswap(); if (a) return a; }
+    if (has('transplant')) { const a = planTransplant(); if (a) return a; }
+    if (has('scrapflip')) { const a = planScrapflip(); if (a) return a; }
     if (has('borrowknife')) { const a = planBorrowknife(); if (a) return a; }
+    if (has('ferrypath')) { const a = planFerrypath(); if (a) return a; }
     if (has('shuffle')) { const a = planShuffle(); if (a) return a; }
     if (has('observe')) { const a = planObserve(); if (a) return a; }
 
@@ -1504,8 +1729,9 @@
      * 恒为 0)。只强迫「概率门」技能 (情报/干扰/换底/洗牌/回收/借刀),
      * EV 门技能 (换牌/造牌/换景) 的不出手是估值结论, 不被预算推翻。 */
     if (F_HOR && mine.length > (2 - street)) {
-      const border = ['hypnosis', 'deathstare', 'listen', 'markeye', 'peek', 'prophecy',
-        'seal', 'dreamfog', 'blindfold', 'recycle', 'redraw', 'borrowknife', 'shuffle', 'observe'];
+      const border = ['hypnosis', 'deathstare', 'listen', 'markeye', 'intuition', 'stealseq', 'snipe', 'peek', 'prophecy',
+        'seal', 'dreamfog', 'blindfold', 'forceplay', 'softpower', 'recycle', 'redraw', 'borrowknife', 'shuffle', 'observe',
+        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'impersonate', 'bluffbet', 'ruthless', 'trap', 'fogview', 'scrapflip'];
       for (const k of border) {
         if (!has(k)) continue;
         const a = forcedAction(k);
@@ -1515,9 +1741,10 @@
 
     /* 兜底: 转牌街 (最后一个技能街) 本手还没用过任何技能时强制打出一张 */
     if (street === 2 && usedCount(p) === 0) {
-      const order = ['hypnosis', 'deathstare', 'listen', 'markeye', 'peek', 'prophecy',
-        'seal', 'dreamfog', 'blindfold', 'recycle', 'swap', 'forge', 'redraw',
-        'boardswap', 'borrowknife', 'shuffle', 'observe'];
+      const order = ['hypnosis', 'deathstare', 'listen', 'markeye', 'intuition', 'stealseq', 'snipe', 'peek', 'prophecy',
+        'seal', 'dreamfog', 'blindfold', 'forceplay', 'softpower', 'recycle', 'swap', 'forge', 'redraw',
+        'boardswap', 'transplant', 'borrowknife', 'shuffle', 'observe',
+        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'impersonate', 'bluffbet', 'ruthless', 'trap', 'fogview', 'scrapflip'];
       for (const k of order) {
         if (!has(k)) continue;
         const a = forcedAction(k);
@@ -1556,6 +1783,18 @@
     return sum(back) > sum(p.hole) ? false : true;
   }
 
+  /* ---------- v1.21 枪口逼牌待决: 自选亮哪一张 — 按「泄露最少」挑牌:
+   * 点数低、不与公共牌成对、不与另一张同花 (少给同花信息)、非高张优先 ---------- */
+  function aiReveal(Eng, e, id, rnd) {
+    const p = e.player(id);
+    if (!p || !p.pendingReveal || p.hole.length < 2) return 0;
+    const leak = (c, other) => c.rank
+      + (e.board.some(b => b.rank === c.rank) ? 8 : 0)
+      + (c.suit === other.suit ? 2 : 0)
+      + (c.rank >= 11 ? 2 : 0);
+    return leak(p.hole[0], p.hole[1]) <= leak(p.hole[1], p.hole[0]) ? 0 : 1;
+  }
+
   /* ---------- 全员共享下注大脑 (v4: 九人同脑, 零角色分支) ----------
    * 范围化权益 (equityPro) + 对手建模画像调制 (粘人少诈唬多价值/易弃多偷池/
    * 激进收紧跟注) + 位置感知持续下注 + 下注尺度分档 + SPR 规划 + 跟注纪律。
@@ -1564,47 +1803,6 @@
    * 以引擎的 forgedBy 责任标记为准, 与持有者是谁无关)。 */
   function aiBetPro(e, p, rnd) {
     omObserve(e, p);
-    /* 指控时机 (v3 游戏理解层——这是技能行动分支, 非扑克决策): 证据是引擎
-     * 按本人合法已知牌面算出的铁证, 成立即强制造牌者弃牌、没收其全部已
-     * 投入。时机: 只剩造牌者一人时立即指控 = 直接赢池; 他投入越深没收越
-     * 肥, 投入深/转牌/河牌积极指控; 投入尚浅且街早时按概率留一手让他继续
-     * 送钱 (我若弃牌证据即作废, 留不留由后续行动自然决定)。造牌者已弃牌
-     * 时证据是空的, 不浪费本手指控次数。 */
-    if (p.evidence && !p.accuseUsed) {
-      const off = e.player(p.evidence.offenderId);
-      if (off && !off.folded) {
-        const aliveN = e.activePlayers().length - 1;
-        if (F_ACC) {
-          /* v6·acc: 指控时机 EV 化。指控是免费动作且造牌者一被指控即弃牌、
-           * 已投入全留池, 故「等」的唯一收益是造牌者后续追加的死钱, 唯一
-           * 成本是窗口关闭 (河牌行动结束/只剩我与造牌者时立即指控)。比较:
-           *   锁定价值 = 造牌者已投入 + 其当前底池权益份额 (按存活人数均分
-           *     的一半计入我的捕获份额);
-           *   期望追加 = min(其剩余筹码, 底池×0.55×活跃度×剩余街数×0.5),
-           *     活跃度由其公开画像 (入池/激进, 先验锚定) 推导。
-           * 期望追加 < 0.6×锁定价值 + 2BB 时立即指控, 否则放行一街。 */
-          if (aliveN <= 1) return { type: 'accuse' };
-          if (e.street === 3) { if (rnd() < 0.95) return { type: 'accuse' }; }
-          else {
-            const bb = Math.max(1, e.bigBlind);
-            const potNow = e.potTotal();
-            const prA = omProfile(omStore(e, p.id), off.id);
-            const actScore = (prA.vpip / 0.30 + prA.aggR / 0.35) / 2;
-            const growthBB = Math.min(off.chips, potNow * 0.55 * actScore * (3 - e.street) * 0.5) / bb;
-            const removalBB = off.totalInvested / bb + (potNow / bb) * (1 / (aliveN + 1)) * 0.5;
-            if (growthBB < 0.6 * removalBB + 2) return { type: 'accuse' };
-          }
-        } else {
-          const offInvBB = off.totalInvested / Math.max(1, e.bigBlind);
-          let ap = 0.45;
-          if (aliveN <= 1) ap = 1;
-          else if (offInvBB >= 15) ap = 0.95;
-          else if (e.street === 3) ap = 0.9;
-          else if (e.street === 2) ap = 0.7;
-          if (rnd() < ap) return { type: 'accuse' };
-        }
-      }
-    }
     const call = e.callAmount(p.id);
     const pot = e.potTotal();
     const stack = p.chips;
@@ -1632,6 +1830,7 @@
     const bluffScale = Math.max(0, Math.min(1.8, (field.foldR - 0.30) * 3)) * (field.wtsd > 0.45 ? 0.35 : 1);
 
     function rawRaise(targetTo) {
+      if (p.noRaiseStreet === e.street) return null; // v1.21 以柔克刚: 本街被压制不可加注 (引擎同口径拒绝, 决策层先行规避)
       if (maxTo < minTo) return null;
       const amt = Math.max(minTo, Math.min(maxTo, Math.round(targetTo)));
       return { type: 'raise', amount: amt };
@@ -1780,8 +1979,13 @@
     rnd = rnd || Math.random;
     const p = e.player(id);
     if (!p) return { type: 'fold' };
-    return aiBetPro(e, p, rnd);
+    const act = aiBetPro(e, p, rnd);
+    // v1.21 赶尽杀绝: 本街被禁止弃牌 — 与真人 UI 同口径, 弃牌决策一律改走跟注/让牌 (单一收口点)
+    if (act && act.type === 'fold' && p.noFoldStreet === e.street) {
+      return e.callAmount(id) > 0 ? { type: 'call' } : { type: 'check' };
+    }
+    return act;
   }
 
-  return { aiDefense: aiDefense, aiSkill: aiSkill, aiBet: aiBet, aiChoice: aiChoice, estimateStrength: estimateStrength, bestForge: bestForge, bestRecycle: bestRecycle, discardPoolOf: discardPoolOf, equity: equity, equityAx: equityPro, equityPro: equityPro, planForge: planForge, __evalFast7: evalFast7 };
+  return { aiDefense: aiDefense, aiSkill: aiSkill, aiBet: aiBet, aiChoice: aiChoice, aiReveal: aiReveal, estimateStrength: estimateStrength, bestForge: bestForge, bestRecycle: bestRecycle, discardPoolOf: discardPoolOf, equity: equity, equityAx: equityPro, equityPro: equityPro, planForge: planForge, __evalFast7: evalFast7 };
 });
