@@ -266,7 +266,7 @@
         // (本街是否已吹过加注/他人视图里的显示额, 仅呈现层); trapBy/trapStreet=请君入瓮陷阱
         // (记在被设局者身上); turnhostPierceId=反客为主摸清的发动者 (本手内对他破防);
         // scoundrelArmed=死皮赖脸已触发 (本手干扰免疫); noActiveHand=死皮赖脸代价 (本手禁主动);
-        // viewFog=雾里看花 (记在被雾者身上: 本街其视图里某张公共牌的假面)
+        // viewFog=雾里看花 (记在被雾者身上: 本街其视图里被雾公共牌的假面表, 按公共牌 uid 分键; 无雾为 null)
         impersonateId: null, noFoldStreet: -1, bluffStreet: -1, bluffRaised: false, bluffShownBet: 0,
         trapBy: null, trapStreet: -1, turnhostPierceId: null, scoundrelArmed: false, noActiveHand: false, viewFog: null
       });
@@ -498,7 +498,10 @@
         const s = this.skillSub[pid];
         if (s) subs.push({ pid: pid, skill: s });
       }
-      if (!subs.length) return;
+      // 猎杀修复 (通宵第三轮 H1e): 提前返回前必须先过陷阱核查 — 上一街设下的请君入瓮
+      // 在本街无人提交主动技能时 (全员空提交、或仅提交防御) 同样要判定落空并清除;
+      // 否则陷阱永久滞留 (trapBy 不清), 下下街误判或永不清零。
+      if (!subs.length) { this._checkTraps(); return; }
       const prio = this.priorityOrder();
       const rank = pid => { const i = prio.indexOf(pid); return i < 0 ? 99 : i; };
       const byLayer = layer => subs.filter(x => SKILLS[x.skill.type].layer === layer)
@@ -605,7 +608,10 @@
         if (restore) restore();
       }
       // L4 自身层 (被封印的技能在分发时跳过)
+      // 猎杀修复 (通宵第二轮 E37): L4 循环原先漏了 _maybeOffset — 被催眠的小喇叭提交狐假虎威
+      // 时目标不偏移 (L2/L3/L5 都有偏移, 唯独 L4 没有); 搓牌变牌无目标, 偏移对它无操作。
       for (const x of byLayer(4)) {
+        this._maybeOffset(x);
         if (this._sealedNow(x)) continue;
         if (x.skill.type === 'forge') this._doForge(x.pid, x.skill);
         else if (x.skill.type === 'impersonate') this._doImpersonate(x.pid, x.skill);
@@ -697,7 +703,9 @@
       const p = this.player(x.pid);
       if (!p || p.hypnotizedStreet !== this.street || !p.hypnotizedBy) return;
       const s = x.skill;
-      const legal = this.activePlayers().filter(q => q.id !== x.pid).map(q => q.id);
+      // 猎杀修复 (通宵第二轮 E64): 偏移候选须排除以身挡牌锁定了被催眠者的龙五 — 与 _luckChain
+      // 同口径, 否则催眠偏移会把技能偏到锁定的龙五身上, 变相破锁。
+      const legal = this.activePlayers().filter(q => q.id !== x.pid && !(q.lockedAttackers && q.lockedAttackers[x.pid])).map(q => q.id);
       const pick = orig => {
         const rest = legal.filter(id => id !== orig);
         return rest.length ? rest[Math.floor(this.rand() * rest.length)] : null;
@@ -726,11 +734,18 @@
     }
     _luckChain(attackerId, target, skillKey, filterFn) {
       let t = target;
+      // 猎杀修复 (通宵第二轮 E19/E20): 链式弹射须记已访问的三叔 — 原先第二弹的候选只排除
+      // 施术者与当前三叔, 双三叔局里第二弹会把技能弹回原目标 (60 局听声扫描弹回 13 次;
+      // 借刀换牌双三叔局确定性弹回), 等于第一次弹射白弹。已弹过的三叔不再是合法候选。
+      // 猎杀修复 (通宵第二轮 E63): 候选须排除以身挡牌锁定了施术者的龙五 — 锁的本意是
+      // 「该发动者本手内不能再指向龙五用技能」, 改指绕过提交校验等于变相破锁。
+      const visited = new Set();
       while (this._luckEligible(t, skillKey)) {
-        const cands = this.activePlayers().filter(q => q.id !== attackerId && q.id !== t.id && (!filterFn || filterFn(q)));
+        const cands = this.activePlayers().filter(q => q.id !== attackerId && q.id !== t.id && !visited.has(q.id) && !(q.lockedAttackers && q.lockedAttackers[attackerId]) && (!filterFn || filterFn(q)));
         if (!cands.length) break;
         const nt = cands[Math.floor(this.rand() * cands.length)];
         t.luckFired = true;
+        visited.add(t.id);
         this.log('🍀 你的「狗屎运」触发了: 一个指向你的技能被弹走了(你不知道弹给了谁)', t.id);
         t = nt;
       }
@@ -750,7 +765,13 @@
       let card = null, fromPlayer = null, fromDiscard = false;
       if (uid != null) {
         const di = this.discard.findIndex(c => c.uid === uid);
-        if (di >= 0) { card = this.discard[di]; this.discard.splice(di, 1); fromDiscard = true; }
+        if (di >= 0) {
+          card = this.discard[di]; this.discard.splice(di, 1); fromDiscard = true;
+          // 猎杀修复 (通宵第八轮 R8j): 从 discard 数组中部取走旧牌会让下标整体前移 — 若取走的
+          // 位置在 discardMark (本街弃牌边界) 之前, 边界须同步减一, 否则耳听八方 slice 会
+          // 漏掉本街新弃牌 (三叔收不到本街耳听八方)。
+          if (di < this.discardMark) this.discardMark--;
+        }
         else {
           for (const q of this.players) {
             if (!q.folded) continue;
@@ -766,6 +787,8 @@
       p.skillsUsed['recycle'] = true;
       this._staleDeckIntel(); // v1.21 牌堆顶新增一张牌, 窃得的牌序情报过期
       this.deck.push(card); // 牌堆顶 = 数组末尾 (发牌用 pop)
+      // 猎杀修复 (通宵第六轮 R6bk3): 回收者保留自己放到牌堆顶的牌的已知记账 (与透视/牌序/预言记账同口径, AI 亦据此识牌)。
+      p.knownExtra.push({ uid: card.uid, cardId: card.id });
       // 仅自己可见: 弃掉的底牌是隐藏信息, 回收了哪张只有三叔本人知道
       this.log('你用「废牌回收」把弃牌堆里的 ' + cardStr(card) + ' 放到了牌堆顶', pid);
     }
@@ -803,6 +826,10 @@
       }
       p.skillsUsed['hypnosis'] = true;
       this.log('你用「催眠术」扰乱了 ' + t.name + ' 的心智: 他本街技能的目标将被随机偏移(他只察觉一阵恍惚)', pid);
+      // 猎杀修复 (通宵第一轮 C 矩阵): 催眠成功路径原先漏了千术预警触发 —
+      // 预警描述为通用感知 (指向自己的技能发动即获知发动者+技能名, 效果照常),
+      // 同类干扰 (发功蒙眼/以柔克刚等) 均有触发, 此处补齐。
+      this._triggerWarning(t, pid, 'hypnosis');
     }
     _doBlindfold(pid, skill) {
       const p = this.player(pid);
@@ -856,8 +883,19 @@
       }
     }
     _markStale(pid, slot) {
-      for (const p of this.players) for (const it of p.intel)
-        if ((it.kind === 'listen' || it.kind === 'markeye') && it.targetId === pid && it.slot === slot) it.stale = true;
+      // 猎杀修复 (通宵第八轮 R8h1/R8h2): 一眼穿心同样按 (目标, 牌位) 取数 — 该牌位被换走后,
+      // 穿心快照指的牌已不在目标手里, 与听声/记号同口径标过期。直觉/观察是结构/清单快照,
+      // 不按牌位取数, 不在此列 (见 R8h3/R6al)。
+      for (const p of this.players) {
+        for (const it of p.intel)
+          if ((it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && it.targetId === pid && it.slot === slot) it.stale = true;
+        // 猎杀修复 (通宵第五轮 R5o/R5p/R5u): 与 _staleDeckIntel 同理 — 梦境干扰延迟中的听声/
+        // 记号眼情报暂存在 p.delayedIntel 里, 原先漏标, 送达时仍显示新鲜 (被听/被看的牌位已被换走)。
+        for (const d of (p.delayedIntel || [])) {
+          const it = d.item;
+          if (it && (it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && it.targetId === pid && it.slot === slot) it.stale = true;
+        }
+      }
     }
     _triggerWarning(target, attackerId, skillKey) {
       // 千术预警: 只查目标本人本街的防御登记 (防御自保铁律); 登记当街内每次被指向都会报警
@@ -923,9 +961,21 @@
       return false;
     }
     /* v1.21 牌序情报过期: 牌堆构成/顺序被改动后, 此前窃得的牌序情报全部作废
-     * (预言标记追踪的是牌本身、透视看的是当下下一张, 均不受此影响)。 */
+     * (预言标记追踪的是牌本身, 不受此影响; 透视的"下一张是 X"同样是位置性断言,
+     * 牌堆顶被动过即失效, 见猎杀修复 (通宵第九轮 R9e1))。 */
     _staleDeckIntel() {
-      for (const p of this.players) for (const it of p.intel) if (it.kind === 'stealseq' || it.kind === 'peeksneak') it.stale = true;
+      // 猎杀修复 (通宵第九轮 R9e1): 透视眼同样是牌堆位置情报 — "下一张公共牌是 X"只在
+      // 该牌仍在牌堆顶时成立; 牌堆被洗动/轮转/沉底/回收改动后, 透视快照与牌序/小偷/
+      // 共鸣同口径标过期 (两路: intel 与 delayedIntel)。旧注释称透视"看的是当下下一张"
+      // 故不受影响, 与窃取牌序 (同样是当下顶三张快照、却标过期) 口径矛盾, 属漏标。
+      // knownExtra 不动: 透视者确实见过那张牌, 证据记账保留; 只有"下一张"的断言过期。
+      for (const p of this.players) {
+        for (const it of p.intel) if (it.kind === 'stealseq' || it.kind === 'peeksneak' || it.kind === 'resonance' || it.kind === 'peek') it.stale = true;
+        // 猎杀修复 (通宵第五轮 R5m/R5n): 梦境干扰延迟中的牌序情报同样要标过期 — 它暂存在
+        // p.delayedIntel 里、不在 p.intel 里, 原先漏标, 送达时仍显示新鲜 (与非延迟情报口径不一致,
+        // 且 ai.js 按 stale 过滤情报, 假新鲜会误导 AI 决策)。送达时 _deliverDelayed 原样推送同一对象, 标记会带过去。
+        for (const d of (p.delayedIntel || [])) if (d.item && (d.item.kind === 'stealseq' || d.item.kind === 'peeksneak' || d.item.kind === 'resonance' || d.item.kind === 'peek')) d.item.stale = true;
+      }
     }
     /* v1.21 第二批防御判定 (与 _stillBlock 并列, 口径各按技能描述):
      * 抱头鼠窜: 第一个干扰被抵消, 发动者收到失败通知; 代价=防御者本街不可加注 (立即生效)。
@@ -974,14 +1024,19 @@
      * 记账用真实身份; 街末告知侯赛因时走呈现名 (狐假虎威可顶替)。 */
     _turnhostHook(x) {
       const s = x.skill;
-      if (!s || !s.targetId) return;
+      if (!s) return;
       const cls = SKILL_CLASS[s.type];
       if (cls !== 'manip' && cls !== 'disrupt') return;
-      const t = this.player(s.targetId);
-      if (!t || t.folded || t.id === x.pid || t.streetDefense !== 'turnhost' || t.defenseFired) return;
-      t.defenseFired = true;
-      t.defenseAttackerId = x.pid;
-      t.turnhostPierceId = x.pid;
+      // 猎杀修复 (通宵第一轮 D1): 原先只查 targetId — 借刀换牌以 target2Id 指向侯赛因时
+      // 反客为主不记账 (而 _pierceWrap 对两个目标都处理, 口径不一致)。双目标逐个判定。
+      for (const tid of [s.targetId, s.target2Id]) {
+        if (!tid) continue;
+        const t = this.player(tid);
+        if (!t || t.folded || t.id === x.pid || t.streetDefense !== 'turnhost' || t.defenseFired) continue;
+        t.defenseFired = true;
+        t.defenseAttackerId = x.pid;
+        t.turnhostPierceId = x.pid;
+      }
     }
     /* v1.21 反客为主破防包裹: 发动者本手内对已摸清的发动者出招时, 目标的本街防御登记
      * 暂时摘除 (结算后恢复), 使其一切提交型防御 (护罩/娃娃/反间/意念/遁术/以静/抱头/
@@ -1333,6 +1388,8 @@
       }
       p.skillsUsed['dreamfog'] = true;
       this.log('你用「梦境干扰」笼罩了 ' + t.name + ': 他本街的信息类技能结果将被延迟送达', pid);
+      // 猎杀修复 (通宵第一轮 C 矩阵): 同催眠 — 梦境干扰成功路径补千术预警触发 (通用感知口径)
+      this._triggerWarning(t, pid, 'dreamfog');
     }
     _doSeal(pid, skill) {
       const p = this.player(pid);
@@ -1375,6 +1432,20 @@
       const p = this.player(pid);
       const t = this.player(skill.targetId);
       if (!t || t.folded || t.id === pid) { this.log('「死亡凝视」失败: 目标失效(不消耗技能)', pid); return; }
+      // 猎杀修复 (通宵第一轮 B 矩阵): 死亡凝视原先漏了功力护罩/以静制动两道判定 —
+      // 其余定向干扰技能 (封穴/蒙眼/逼牌/以柔/赶尽/陷阱/雾里看花) 均有完整四道防御链,
+      // 护罩设计口径为「整街全挡干扰」、以静制动为「第一个指向自己的干扰」, 凝视同属干扰类不得例外。
+      // 被挡时不发公开日志 (与封穴被挡口径一致)。
+      if (t.streetDefense === 'aegis') {
+        t.defenseFired = true; p.skillsUsed['deathstare'] = true;
+        this.log('你的「死亡凝视」被 ' + t.name + ' 的「功力护罩」挡下了', pid);
+        return;
+      }
+      if (this._stillBlock(t, pid)) { // v1.21 以静制动: 无声抵消 (被挡时不公开)
+        p.skillsUsed['deathstare'] = true;
+        this.log('你的「死亡凝视」落空了(未能生效)', pid);
+        return;
+      }
       if (this._fleeBlock(t, pid)) { // v1.21 抱头鼠窜: 抵消 (被挡时不公开)
         p.skillsUsed['deathstare'] = true;
         this.log('你的「死亡凝视」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid);
@@ -1469,6 +1540,13 @@
     // 请君入瓮: 暗中设局 (干扰链在设局街判定); 触发判定在下一街结算后 (_checkTraps)
     _doTrap(pid, skill) {
       const p = this.player(pid);
+      // 猎杀修复 (通宵第二轮 E57): 转牌街已是最后一个技能街, 下一街河牌没有技能阶段,
+      // 此时设局永无触发机会 (AI 侧早已只在 street<=1 设局)。提交即拒、不消耗,
+      // 与翻前魔术换景/移花接木/雾里看花等「本街不可用」的失败口径一致。
+      if (this.street >= 2) {
+        this.log('「请君入瓮」失败: 转牌街已是最后一个技能街,下一街河牌没有技能阶段,陷阱无法触发(不消耗技能)', pid);
+        return;
+      }
       const t = this.player(skill.targetId);
       if (!t || t.folded || t.id === pid) { this.log('「请君入瓮」失败: 目标失效(不消耗技能)', pid); return; }
       if (t.streetDefense === 'aegis') {
@@ -1534,9 +1612,15 @@
       const p = this.player(pid);
       const slot = skill.slot | 0;
       if (!p.hole[slot]) return;
+      // 猎杀修复 (通宵第六轮 R6lk): 牌位锁双向 — 烂牌翻身须查锁 (被换牌/借刀/移花锁定过的牌位不可再动,
+      // 不消耗), 成功后设锁 (同街后行的换牌类技能须被拒)。与 _doSwap/_doBorrowknife 同口径。
+      if (this.streetLocks.has(pid + ':' + slot)) {
+        this.log('「烂牌翻身」失败: 牌位已被锁定(不消耗技能,下阶段可再用)', pid); return;
+      }
       const pool = this._discardPool();
       if (!pool.length) { this.log('「烂牌翻身」失败: 弃牌堆为空(不消耗技能)', pid); return; }
       const drawn = pool[Math.floor(this.rand() * pool.length)];
+      const given = p.hole[slot]; // 猎杀修复 (通宵第六轮 R6bk4): 扔回弃牌堆的牌, 施与方保留已知记账
       // 物理定位 drawn 的容器: discard 数组, 或某位已弃牌玩家的底牌位
       let holder = null, holderSlot = -1;
       const di = this.discard.findIndex(c => c.uid === drawn.uid);
@@ -1548,12 +1632,22 @@
           if (hi >= 0) { holder = q; holderSlot = hi; break; }
         }
         if (!holder) { this.log('「烂牌翻身」失败: 弃牌堆状态异常(不消耗技能)', pid); return; }
-        holder.hole[holderSlot] = p.hole[slot];
+        // 猎杀修复 (通宵第七轮 R6b-m): 捞回的牌若来自某位已弃牌玩家的底牌位, 给出的牌不得
+        // 塞进该玩家的底牌位 — 否则该玩家视图里会出现一张自己从未持有过的牌 (信息泄露),
+        // 且该牌既不在 discard 数组里 (耳听八方听不到) 也不在弃牌堆口径内。与废牌回收同
+        // 口径: 把捞回的牌从持有者底牌里取出, 给出的牌进 discard 数组。
+        holder.hole.splice(holderSlot, 1);
+        this.discard.push(p.hole[slot]);
       }
       p.hole[slot] = drawn;
       p.skillsUsed['scrapflip'] = true;
+      p.knownExtra.push({ uid: given.uid, cardId: given.id }); // R6bk4: 与飞牌换底记账同口径
+      this.streetLocks.add(pid + ':' + slot); // R6lk: 成功后锁定本牌位
       this._markStale(pid, slot);
-      this.log('你用「烂牌翻身」把一张底牌扔回弃牌堆,闭眼捞回了 ' + cardStr(drawn) + (drawn.forgedBy ? '(这张牌带着造牌责任标记,标记随牌——日后重复被他人掌握,造牌者照常被判罚)' : ''), pid);
+      // 猎杀修复 (通宵第八轮 R8z7): 该牌位正被发功蒙眼遮蔽时, 捞回牌的牌面不得出现在日志里
+      // (与飞牌换底 BUG-B 同口径); 造牌标记提示同样是该牌的属性, 被遮时一并隐去。
+      const scMasked = !!(p.maskedSlots && p.maskedSlots[slot]);
+      this.log('你用「烂牌翻身」把一张底牌扔回弃牌堆,闭眼捞回了 ' + (scMasked ? '一张被遮蔽的牌(该牌位被蒙眼,你暂时看不见它)' : cardStr(drawn) + (drawn.forgedBy ? '(这张牌带着造牌责任标记,标记随牌——日后重复被他人掌握,造牌者照常被判罚)' : '')), pid);
     }
     // 雾里看花: 只在目标的视图层换一张公共牌的脸 (真实牌面与结算一分不动)
     _doFogview(pid, skill) {
@@ -1573,7 +1667,12 @@
       if (this._fleeBlock(t, pid)) { p.skillsUsed['fogview'] = true; this.log('你的「雾里看花」被 ' + t.name + ' 的「抱头鼠窜」挡下了', pid); return; }
       if (this._scoundrelBlock(t, pid)) { p.skillsUsed['fogview'] = true; this.log('你的「雾里看花」落空了(未能生效)', pid); return; }
       p.skillsUsed['fogview'] = true;
-      t.viewFog = { street: this.street, uid: this.board[bi].uid, rank: fakeRank, suit: fakeSuit };
+      // 猎杀修复 (通宵第九轮 R9d4): viewFog 原为单对象, 同街两名如梦对同一目标的不同
+      // 公共牌各施一次雾时, 后一次整体覆盖前一次, 先落的假面无声失效 (技能已消耗)。
+      // 改为按公共牌 uid 分键存放, 两处假面并存; 同一张牌两次雾仍以后一次为准
+      // (冲突时后胜, 与旧口径一致)。无雾时仍为 null (旧测试的 !viewFog / == null 断言不变)。
+      if (!t.viewFog) t.viewFog = {};
+      t.viewFog[this.board[bi].uid] = { street: this.street, rank: fakeRank, suit: fakeSuit };
       this.log('你用「雾里看花」: 本街内 ' + t.name + ' 眼中的公共牌 ' + cardStr(this.board[bi]) + ' 会看起来像 ' + rankStr(fakeRank) + SUIT_CN[fakeSuit] + '(只有他一个人被蒙在鼓里)', pid);
       this._triggerWarning(t, pid, 'fogview');
     }
@@ -1615,7 +1714,10 @@
       c.rank = newRank; c.id = cardIdOf(newRank, c.suit); c.forgedBy = pid;
       p.skillsUsed['forge'] = true;
       this._markStale(pid, slot);
-      this.log('你用「搓牌变牌」把一张底牌改成了 ' + cardStr(c) + '(责任标记已生成,摊牌重复将被判负)', pid);
+      // 猎杀修复 (通宵第八轮 R8z9): 该牌位正被发功蒙眼遮蔽时, 改后牌的牌面不得出现在日志里 —
+      // 花色是被蒙者本不知的信息 (与飞牌换底 BUG-B 同口径); 点数是本人选定的, 不另行提示。
+      const fgMasked = !!(p.maskedSlots && p.maskedSlots[slot]);
+      this.log('你用「搓牌变牌」把一张底牌改成了 ' + (fgMasked ? '一张被遮蔽的牌(该牌位被蒙眼,你暂时看不见它)' : cardStr(c)) + '(责任标记已生成,摊牌重复将被判负)', pid);
       // v1.21 杀手直觉 (海棠被动): 在局的每名海棠每街至多收到一次匿名警示 —
       // 只知「有人造牌」, 不知是谁/造了什么; 直投不入延迟队列 (不受梦境干扰延迟, 见技能描述)
       for (const q of this.players) {
@@ -1647,6 +1749,9 @@
       // v1.9 狗屎运: 目标是三叔时先改指 (候选的新目标牌位不得已被锁定), 再判新目标的凝视/防御
       t = this._luckChain(pid, t, 'swap', q => !this.streetLocks.has(q.id + ':' + tSlot));
       tKey = t.id + ':' + tSlot;
+      // 猎杀修复 (通宵第二轮 E61): 改指后的实际目标须重过反客为主钩子 — L5 分发前钩子只见原目标,
+      // 技能弹到提交了反客为主的侯赛因身上时原先不记账 (与借刀双目标已修的 D1 同类问题)。
+      this._turnhostHook({ pid: pid, skill: { type: 'swap', targetId: t.id } });
       // v1.8 死亡凝视: 目标本街凝视过攻击者 -> 操控落空 (已消耗)
       if (this._staredBlock(pid, t, 'swap')) return;
       // L5: 只查目标本人本街的防御登记 (自保铁律)
@@ -1740,6 +1845,9 @@
       A = this._luckChain(pid, A, 'borrowknife', q => q.id !== B.id && !this.streetLocks.has(q.id + ':' + slotA));
       B = this._luckChain(pid, B, 'borrowknife', q => q.id !== A.id && !this.streetLocks.has(q.id + ':' + slotB));
       keyA = A.id + ':' + slotA; keyB = B.id + ':' + slotB;
+      // 猎杀修复 (通宵第二轮 E62): 与 _doSwap 同理 — 改指后的实际两侧须重过反客为主钩子,
+      // 否则一侧弹到提交了反客为主的侯赛因身上时不记账。
+      this._turnhostHook({ pid: pid, skill: { type: 'borrowknife', targetId: A.id, target2Id: B.id } });
       // 死亡凝视: 任一侧是凝视过攻击者的龙五 -> 落空 (已消耗)
       if (this._staredBlock(pid, A, 'borrowknife') || this._staredBlock(pid, B, 'borrowknife')) return;
       const sides = [{ t: A, slot: slotA }, { t: B, slot: slotB }];
@@ -1796,7 +1904,10 @@
       };
       if (misA && misB) {
         A.defenseFired = true; B.defenseFired = true;
-        deckSwap(A, slotA); deckSwap(B, slotB);
+        // 猎杀修复 (通宵第六轮 R6bk2): 两侧与牌堆换牌, 各自给出的牌同样记账 (与换牌双侧记账同口径)
+        const ra = deckSwap(A, slotA), rb = deckSwap(B, slotB);
+        A.knownExtra.push({ uid: ra.given.uid, cardId: ra.given.id });
+        B.knownExtra.push({ uid: rb.given.uid, cardId: rb.given.id });
       } else if (misA || misB) {
         const M = misA ? A : B, O = misA ? B : A, mSlot = misA ? slotA : slotB, oSlot = misA ? slotB : slotA;
         M.defenseFired = true;
@@ -1808,6 +1919,8 @@
         M.hole[mSlot] = top;     // 障眼侧改为收牌堆顶
         if (O.fakeHole) O.fakeHole[oSlot] = { uid: mCard.uid, rank: mCard.rank, suit: mCard.suit, id: mCard.id };
         O.knownExtra.push({ uid: oCard.uid, cardId: oCard.id });
+        // 猎杀修复 (通宵第六轮 R6bk1): 障眼侧给出的牌同样记账 (与换牌双侧记账同口径: 给出者保留已知)
+        M.knownExtra.push({ uid: mCard.uid, cardId: mCard.id });
       } else {
         A.hole[slotA] = cardB; B.hole[slotB] = cardA;
         if (A.fakeHole) A.fakeHole[slotA] = { uid: cardB.uid, rank: cardB.rank, suit: cardB.suit, id: cardB.id };
@@ -2073,6 +2186,21 @@
     }
     _endHandByFold() {
       if (this.phase === 'complete') return;
+      // 猎杀修复 (通宵第一轮 A1b): 零存活者守卫 — 若全员同时失去资格 (理论极端态:
+      // 多名造牌者在同一证据检查点被荷官判罚且无第三方存活), 原先 winner 为空时
+      // 底池 totalInvested 无人认领、result 不设, 筹码凭空消失。改为作废退款 (与摊牌同罪作废同口径)。
+      if (this.activePlayers().length === 0) {
+        for (const f of this.pendingFakes) {
+          const atk = this.player(f.attackerId), def = this.player(f.defenderId);
+          if (atk) { atk.fakeHole = null; this.log('🎭 回放揭晓: ' + def.name + ' 曾用「暗中反制」抵消了你的「瞬间换牌」,你看到的换牌是假的', atk.id); }
+        }
+        this.pendingFakes = [];
+        for (const p of this.players) { if (p.totalInvested > 0) { p.chips += p.totalInvested; p.totalInvested = 0; } p.pendingChoice = null; p.pendingReveal = null; }
+        this.result = { winners: [], voidHand: true, message: '全员失去资格,本手作废,各自收回投入' };
+        this.publicLog('⚖ ' + this.result.message);
+        this.phase = 'complete';
+        return;
+      }
       // 揭晓未揭的假反馈(写入日志, 对局回放可见)
       for (const f of this.pendingFakes) {
         const atk = this.player(f.attackerId), def = this.player(f.defenderId);
@@ -2186,8 +2314,9 @@
       const view = {
         phase: this.phase, street: this.street, streetName: STREET_NAMES[this.street],
         // v1.21 雾里看花: 只有被雾者本人的视图里, 被雾的公共牌显示为假面 (其他人视图与结算口径不变)
-        board: this.board.map(c => (me && me.viewFog && me.viewFog.street === this.street && me.viewFog.uid === c.uid)
-          ? { rank: me.viewFog.rank, suit: me.viewFog.suit, id: cardStr(me.viewFog), str: cardStr(me.viewFog), uid: c.uid }
+        // 猎杀修复 (通宵第九轮 R9d4): viewFog 为按公共牌 uid 分键的假面表 (同街多雾并存)
+        board: this.board.map(c => (me && me.viewFog && me.viewFog[c.uid] && me.viewFog[c.uid].street === this.street)
+          ? { rank: me.viewFog[c.uid].rank, suit: me.viewFog[c.uid].suit, id: cardStr(me.viewFog[c.uid]), str: cardStr(me.viewFog[c.uid]), uid: c.uid }
           : pub(c)),
         pot: this.potTotal(),
         // v1.21 虚张声势: 当前注由吹嘘者设定时, 他人视图里的 currentBet 显示其吹嘘额 (应付额 callAmount 仍是真实值)

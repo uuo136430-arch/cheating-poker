@@ -26,6 +26,33 @@
   var onTablePick = function () {}; // init 时由 app 注入; 必须显式声明: 'use strict' 下给未声明变量赋值会抛 ReferenceError, 曾导致真实浏览器 init 必挂而 Node 桩环境不报错
   var tables = {};      // id -> {group, dealer, center, seats, R, rt}
   var tableOrder = [];  // 与 chandLights 对齐的桌 id 顺序
+  /* 线三第四轮: 远桌 LOD —— 实测 (视锥逐网格求交): 入座机位里对面两张桌连同其吊灯 100% 入镜,
+   * 单桌静态件 (桌沿环带/筹码塔/椅/立牌等) 约 4.6-5.1k tris、单盏吊灯 3,632 tris, 是入座 98k 的
+   * 可回收大头。高段数件在构建时登记 hi/lo 几何对, animate 里按相机水平距离带滞回切换:
+   * >10.5m 切 lo、<8.5m 切回 hi (滞回防边界横跳); 入座时对面桌距 14-17m 恒 lo、本桌约 2.8m 恒 hi,
+   * 走近一张桌在 8.5m 外就已切回 hi, 切换只发生在走动中, lo 件在该距离下轮廓差 < 数厘米 (目检无差)。
+   * 线三第五轮: lo 阈值 10.5m -> 9.5m (出生点距 t2/t3 约 9.9m, 原在滞回带内保 hi;
+   * A/B 对照 env-r5-lobby-hi-vs-lo95: 出生点两桌 lo 态与 hi 态整图及 3 倍桌沿裁图均无可辨差异,
+   * 大厅读数 41,766 -> 37,410 (-4,356), 故收紧阈值; 回 hi 阈值仍 8.5m, 滞回带 8.5-9.5m)。 */
+  var lodRegistry = []; // {x, z, hi, parts:[{m, hi, lo}]}
+  var lodClock = 0;
+  function lodPart(parts, mesh, loGeo) { parts.push({ m: mesh, hi: mesh.geometry, lo: loGeo }); }
+  function lodRegister(x, z, parts) { if (parts.length) lodRegistry.push({ x: x, z: z, hi: true, parts: parts }); }
+  function updateLOD() {
+    if (!camera || !camera.position) return;
+    for (var i = 0; i < lodRegistry.length; i++) {
+      var e = lodRegistry[i];
+      var dx = camera.position.x - e.x, dz = camera.position.z - e.z;
+      var d2 = dx * dx + dz * dz, j;
+      if (e.hi && d2 > 90.25) { // 9.5^2 (线三第五轮: 10.5 -> 9.5, 出生点 9.9m 变 lo, A/B 目检无差)
+        e.hi = false;
+        for (j = 0; j < e.parts.length; j++) e.parts[j].m.geometry = e.parts[j].lo;
+      } else if (!e.hi && d2 < 72.25) { // 8.5^2
+        e.hi = true;
+        for (j = 0; j < e.parts.length; j++) e.parts[j].m.geometry = e.parts[j].hi;
+      }
+    }
+  }
   var avatar, keys = {};
   var floorMesh = null;
   var joyVec = { x: 0, y: 0 };
@@ -98,7 +125,7 @@
   var matCache = {};
   function stdMat(key, params) {
     if (!matCache[key]) {
-      if (params && params.envMapIntensity === undefined) params.envMapIntensity = 0.22; // v3: 环境反射强度统一口径 (截图校准: 0.4 时全场发白)
+      if (params && params.envMapIntensity === undefined) params.envMapIntensity = (key === 'gold') ? 0.55 : 0.22; // v3: 环境反射强度统一口径 (截图校准: 0.4 时全场发白); 线三精修: 金饰单独提亮——0.22 下金属 0.85 的金读作哑光黄铜, 是全场「塑料感」来源之一, 0.55 后靠环境图出真金属高光
       matCache[key] = new THREE.MeshStandardMaterial(params);
     }
     return matCache[key];
@@ -181,47 +208,66 @@
     sp.scale.set(scale, scale, 1);
     return sp;
   }
-  function shadowDisc(r, opacity) { // 假阴影: 黑色径向渐变 disc
-    var m = new THREE.Mesh(new THREE.CircleGeometry(r, 20),
+  function shadowDisc(r, opacity, seg) { // 假阴影: 黑色径向渐变 disc (线三第七轮: seg 可选, 默认 20)
+    var m = new THREE.Mesh(new THREE.CircleGeometry(r, seg || 20),
       new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0x000000, transparent: true, opacity: opacity, depthWrite: false }));
     m.rotation.x = -Math.PI / 2;
     return m;
   }
 
   var _marbleTex = null;
-  function marbleTexture() { // v1.13 暖色大理石: 深酒褐底 + 奶油/金色石纹 + 瓷砖分缝
+  function marbleTexture() { // 线三第二轮重做: 大块面 + 稀疏纹脉 + 色调压沉——旧版 96 条纹脉在 4x4 小砖平铺下满地碎纹, 底色又偏亮粉褐, 远看抢戏近看像印刷纸
     if (_marbleTex) return _marbleTex;
-    var c = mkCanvas(2048, 2048), g = c.getContext('2d'); // v3.5: 画布 1024->2048 (下方按 1024 逻辑坐标绘制, scale 放大)
+    var c = mkCanvas(2048, 2048), g = c.getContext('2d'); // 画布 2048 (下方按 1024 逻辑坐标绘制, scale 放大)
     g.scale(2, 2);
-    g.fillStyle = '#221310'; g.fillRect(0, 0, 1024, 1024);
-    /* v3.5: 旧版 1024 贴图整张摊在半径 30m 的圆上 ≈ 17px/m, 是全场密度最低的纹理;
-     * 改为 repeat 4x4 平铺后单块约 15m ≈ 137px/m。径向渐变罩因此删除 (平铺会出圆盘阵),
-     * 底色明暗改由纹脉与颗粒承担。 */
+    g.fillStyle = '#130d0b'; g.fillRect(0, 0, 1024, 1024); // 色调压沉: 去掉旧底的红褐分量 (#1c100c -> #130d0b, 近中性深炭褐), 粉褐感的源头先断掉
     var seed = 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
-    for (var i = 0; i < 96; i++) { // 石纹: 随机游走折线 (v3.5: 条数翻倍、线宽收细, 大理石纹脉本应是细脉络)
-      var x = rnd() * 1024, y = rnd() * 1024, gold = rnd() < 0.3;
-      g.strokeStyle = gold ? 'rgba(216,164,65,' + (0.06 + rnd() * 0.1) + ')' : 'rgba(238,214,183,' + (0.04 + rnd() * 0.09) + ')';
-      g.lineWidth = 0.5 + rnd() * 1.4;
-      g.beginPath(); g.moveTo(x, y);
-      var steps = 5 + (rnd() * 6 | 0);
-      for (var s = 0; s < steps; s++) { x += (rnd() - 0.5) * 190; y += (rnd() - 0.5) * 190; g.lineTo(x, y); }
-      g.stroke();
+    /* 大块面 tonal: 10 团大半径低对比云斑 (深黑/暖褐/极淡灰) 先铺出石材的「块面呼吸」,
+     * 让 512 大板内部不是死平色——这是近看有石材感、远看不碎的关键层。 */
+    for (var b = 0; b < 10; b++) {
+      var bx = rnd() * 1024, by = rnd() * 1024, br = 180 + rnd() * 320;
+      var bg2 = g.createRadialGradient(bx, by, 10, bx, by, br);
+      var btone = rnd();
+      var bcol = btone < 0.45 ? '0,0,0' : (btone < 0.8 ? '62,42,30' : '96,84,72');
+      bg2.addColorStop(0, 'rgba(' + bcol + ',' + (0.10 + rnd() * 0.10) + ')');
+      bg2.addColorStop(1, 'rgba(' + bcol + ',0)');
+      g.fillStyle = bg2;
+      g.fillRect(bx - br, by - br, br * 2, br * 2);
     }
-    for (var j = 0; j < 2600; j++) { // 细噪点
-      g.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.05)';
+    /* 稀疏纹脉: 主脉仅 16 条 (旧 96), 长游走 + 低 alpha + 细线; 每条在 ±1024 偏移处复绘保证平铺接缝不断脉。
+     * 支脉 10 条更淡更短, 只作主脉附近的伴生。金脉比例降到 0.18 且 alpha 再压, 免得满地金线抢戏。 */
+    function vein(x, y, gold, main) {
+      var steps = main ? (7 + (rnd() * 5 | 0)) : (3 + (rnd() * 3 | 0));
+      var a0 = main ? (0.05 + rnd() * 0.07) : (0.03 + rnd() * 0.04);
+      g.strokeStyle = gold ? 'rgba(198,152,58,' + a0 + ')' : 'rgba(214,196,172,' + a0 + ')';
+      g.lineWidth = main ? (0.6 + rnd() * 1.0) : (0.5 + rnd() * 0.6);
+      var pts = [[x, y]];
+      for (var s = 0; s < steps; s++) { x += (rnd() - 0.5) * (main ? 260 : 150); y += (rnd() - 0.5) * (main ? 260 : 150); pts.push([x, y]); }
+      for (var ox = -1024; ox <= 1024; ox += 1024) for (var oy = -1024; oy <= 1024; oy += 1024) {
+        g.beginPath(); g.moveTo(pts[0][0] + ox, pts[0][1] + oy);
+        for (var p = 1; p < pts.length; p++) g.lineTo(pts[p][0] + ox, pts[p][1] + oy);
+        g.stroke();
+      }
+    }
+    for (var i = 0; i < 16; i++) vein(rnd() * 1024, rnd() * 1024, rnd() < 0.18, true);
+    for (var i2 = 0; i2 < 10; i2++) vein(rnd() * 1024, rnd() * 1024, false, false);
+    for (var j = 0; j < 1400; j++) { // 细噪点减量 (旧 2600): 亮点是粉褐闪烁的帮凶
+      g.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.018)' : 'rgba(0,0,0,0.05)';
       g.fillRect(rnd() * 1024, rnd() * 1024, 1.6, 1.6);
     }
-    g.strokeStyle = 'rgba(0,0,0,0.55)'; g.lineWidth = 3; // 瓷砖分缝
-    for (var k = 0; k <= 4; k++) {
-      g.beginPath(); g.moveTo(k * 256, 0); g.lineTo(k * 256, 1024); g.stroke();
-      g.beginPath(); g.moveTo(0, k * 256); g.lineTo(1024, k * 256); g.stroke();
+    /* 大板分缝: 512 一块 (旧 256)——配合 repeat 4, 单板约 7.5m, 是赌场大堂的整板石材尺度;
+     * 缝更深更细, 金嵌线只在主缝一侧且 alpha 压到 0.12, 作暗线而非装饰线。 */
+    g.strokeStyle = 'rgba(0,0,0,0.62)'; g.lineWidth = 2.5;
+    for (var k = 0; k <= 2; k++) {
+      g.beginPath(); g.moveTo(k * 512, 0); g.lineTo(k * 512, 1024); g.stroke();
+      g.beginPath(); g.moveTo(0, k * 512); g.lineTo(1024, k * 512); g.stroke();
     }
-    g.strokeStyle = 'rgba(201,162,39,0.20)'; g.lineWidth = 1;
-    for (var k2 = 0; k2 <= 4; k2++) {
-      g.beginPath(); g.moveTo(k2 * 256 + 3, 0); g.lineTo(k2 * 256 + 3, 1024); g.stroke();
+    g.strokeStyle = 'rgba(201,162,39,0.12)'; g.lineWidth = 1;
+    for (var k2 = 0; k2 <= 2; k2++) {
+      g.beginPath(); g.moveTo(k2 * 512 + 3, 0); g.lineTo(k2 * 512 + 3, 1024); g.stroke();
     }
-    g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0); // v3.5: 原生分辨率石材颗粒 (近地面斜视角的对焦层)
-    microGrain(g, 2048, 2048, 53, 26000, 0.04, 0.06);
+    g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0); // 原生分辨率石材颗粒 (近地面斜视角的对焦层); 白粒 alpha 0.04->0.028 压闪
+    microGrain(g, 2048, 2048, 53, 26000, 0.028, 0.06);
     g.restore();
     _marbleTex = sharpTex(new THREE.CanvasTexture(c)); // 地板半径 30m 极斜视角: 各向异性是主药
     if (THREE.RepeatWrapping !== undefined) { _marbleTex.wrapS = THREE.RepeatWrapping; _marbleTex.wrapT = THREE.RepeatWrapping; if (_marbleTex.repeat) _marbleTex.repeat.set(4, 4); }
@@ -260,9 +306,9 @@
     if (_carpetTex) return _carpetTex;
     var c = mkCanvas(1024, 1024), g = c.getContext('2d'); // v3.3: 画布 512->1024 (下方按 512 坐标系绘制, scale 放大), 旧 512 铺满半径 4.3m 圆毯密度太低
     g.scale(2, 2);
-    g.fillStyle = '#571e29'; g.fillRect(0, 0, 512, 512);
+    g.fillStyle = '#4c1822'; g.fillRect(0, 0, 512, 512); // 线三精修: 毯面压深 (旧值在桌光池下读作粉色圆垫), 边缘暗角同步加深拉层次
     var rg = g.createRadialGradient(256, 256, 40, 256, 256, 256);
-    rg.addColorStop(0, 'rgba(255,120,120,0.10)'); rg.addColorStop(1, 'rgba(0,0,0,0.30)');
+    rg.addColorStop(0, 'rgba(255,120,120,0.10)'); rg.addColorStop(1, 'rgba(0,0,0,0.38)');
     g.fillStyle = rg; g.fillRect(0, 0, 512, 512);
     g.strokeStyle = 'rgba(201,162,39,0.85)'; g.lineWidth = 5;
     g.beginPath(); g.arc(256, 256, 238, 0, Math.PI * 2); g.stroke();
@@ -341,13 +387,30 @@
     return _wallTex;
   }
 
+  var _columnTex = null;
+  function columnTexture() { // 线三精修: 柱身凹槽纹 (竖向明暗槽线 + 石材颗粒)——旧柱身是纯色平涂, 大厅中距离只剩一根根色块; 槽纹靠贴图+bump 出纵深, 零几何成本
+    if (_columnTex) return _columnTex;
+    var c = mkCanvas(256, 256), g = c.getContext('2d');
+    g.fillStyle = '#4a2b1e'; g.fillRect(0, 0, 256, 256);
+    for (var x = 0; x < 256; x += 32) { // 每槽: 左暗线 + 中高光 + 右暗线, 读作半圆凹槽
+      var gr = g.createLinearGradient(x, 0, x + 32, 0);
+      gr.addColorStop(0, 'rgba(0,0,0,0.42)'); gr.addColorStop(0.38, 'rgba(255,205,150,0.13)');
+      gr.addColorStop(0.62, 'rgba(255,205,150,0.05)'); gr.addColorStop(1, 'rgba(0,0,0,0.42)');
+      g.fillStyle = gr; g.fillRect(x, 0, 32, 256);
+    }
+    microGrain(g, 256, 256, 67, 2600, 0.03, 0.05);
+    _columnTex = sharpTex(new THREE.CanvasTexture(c), 8);
+    if (THREE.RepeatWrapping !== undefined) { _columnTex.wrapS = THREE.RepeatWrapping; _columnTex.wrapT = THREE.RepeatWrapping; if (_columnTex.repeat) _columnTex.repeat.set(3, 2); }
+    return _columnTex;
+  }
+
   var _feltTex = null;
   function feltTexture() { // v1.13 墨绿台呢: 深绿径向 + 细噪点 + 白色分区线 (下注圈/公共牌区框/座位刻度) + 淡金菱纹圈
     if (_feltTex) return _feltTex;
     var c = mkCanvas(2048, 2048), g = c.getContext('2d'); // v3.3: 画布 1024->2048 (下方按 1024 坐标系绘制, scale 放大), 台呢是画面主体, 密度翻倍
     g.scale(2, 2);
     var rg = g.createRadialGradient(512, 512, 60, 512, 512, 512);
-    rg.addColorStop(0, '#2a7050'); rg.addColorStop(0.62, '#1d563c'); rg.addColorStop(1, '#0f3520');
+    rg.addColorStop(0, '#1a4f34'); rg.addColorStop(0.62, '#123f27'); rg.addColorStop(1, '#082416'); // 线三第二轮再压一档 (第一轮 #21603f 系仍被入座曝光洗浅): 三个色标各降约 20% 明度, 中心仍留可读的墨绿而非黑绿, 白分区线/金环对比进一步立住
     g.fillStyle = rg; g.fillRect(0, 0, 1024, 1024);
     var seed = 11; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
     for (var i = 0; i < 5200; i++) {
@@ -400,10 +463,17 @@
     g.fillStyle = 'rgba(245,215,110,0.13)'; // 中央淡金印花 (多被公共牌遮住, 只作氛围)
     g.font = 'bold 92px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillText('摊牌', 512, 518);
+    /* 线三第三轮: 台呢功能印字——旧版只有线没有字, 近景看不出分区语义。补公共牌框上沿
+     * 「公 共 牌 区」与下注圈下弧「下 注 区 · BETTING LINE」两处低对比印字 (织纹层会盖在字上, 如真实台呢印花)。 */
+    g.fillStyle = 'rgba(245,242,230,0.34)';
+    g.font = 'bold 25px sans-serif';
+    g.fillText('公 共 牌 区', 512, 512 - 132);
+    g.font = 'bold 21px sans-serif'; g.fillStyle = 'rgba(245,242,230,0.28)';
+    g.fillText('下 注 区 · B E T T I N G   L I N E', 512, 512 + 344);
     /* v3.5: 原生分辨率织物层——3px 十字编织格 + 7 万颗 1px 绒粒。此前的噪点画在逻辑坐标上,
      * 颗粒是 3.2 设备 px 的色斑, 中距离只剩低频起伏; 这一层才是眼睛能对焦的台呢质地。 */
     g.save(); if (g.setTransform) g.setTransform(1, 0, 0, 1, 0, 0);
-    weaveLayer(g, 2048, 2048, 3, 0.05);
+    weaveLayer(g, 2048, 2048, 3, 0.075); // 线三精修: 编织格 alpha 0.05->0.075, 近看桌面时织纹要能被眼睛抓到 (bumpMap 同步放大起伏)
     microGrain(g, 2048, 2048, 23, 70000, 0.055, 0.07);
     g.restore();
     _feltTex = sharpTex(new THREE.CanvasTexture(c)); // 桌面全程斜视角: 各向异性开满, 分区线/菱纹不再被 mipmap 抹糊
@@ -666,23 +736,31 @@
     texCache[key] = tex;
     return tex;
   }
-  function chipSideTexture() { // v3 筹码侧面: 白色边齿 + 上下金线 (边齿纹理)
-    if (texCache.chipSide) return texCache.chipSide;
-    var c = mkCanvas(256, 64), g = c.getContext('2d');
-    g.fillStyle = '#888888'; g.fillRect(0, 0, 256, 64);
+  function chipSideTexture(color) { // 线三第三轮: 筹码侧面按色烘焙——旧版全色共用一张灰底齿纹, 近景侧面读不出档位;
+    // 新版: 本色底 + 白边齿 + 齿间面额数字 (一圈 6 处, 与顶面 6 齿对位), 近景侧着看也能读出面额
+    var key = 'chipSide' + color;
+    if (texCache[key]) return texCache[key];
+    var c = mkCanvas(512, 64), g = c.getContext('2d');
+    g.fillStyle = hexCss(color); g.fillRect(0, 0, 512, 64);
+    g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, 26, 512, 12); // 中腰暗带: 数字压在带上更醒目
     g.fillStyle = '#f4f1e6';
-    for (var i = 0; i < 8; i++) g.fillRect(i * 32 + 7, 0, 18, 64);
-    g.fillStyle = 'rgba(201,162,39,0.85)'; g.fillRect(0, 3, 256, 3); g.fillRect(0, 58, 256, 3);
+    for (var i = 0; i < 3; i++) g.fillRect(i * 170 + 58, 0, 54, 64); // 每 tile 3 齿, repeat 2 -> 一圈 6 齿
+    g.fillStyle = 'rgba(201,162,39,0.85)'; g.fillRect(0, 3, 512, 3); g.fillRect(0, 58, 512, 3);
+    var denom = CHIP_DENOMS[color] || '25';
+    var darkText = color === 0xe8e6df || color === 0xd4af37;
+    g.fillStyle = darkText ? '#3a2c10' : '#ffffff';
+    g.font = 'bold 30px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (var d = 0; d < 3; d++) g.fillText(denom, d * 170 + 28, 33);
     var tex = new THREE.CanvasTexture(c);
     if (THREE.RepeatWrapping !== undefined) tex.wrapS = THREE.RepeatWrapping;
-    if (tex.repeat && tex.repeat.set) tex.repeat.set(3, 1);
-    texCache.chipSide = tex;
+    if (tex.repeat && tex.repeat.set) tex.repeat.set(2, 1);
+    texCache[key] = tex;
     return tex;
   }
   function chipMats(color) { // [侧面, 顶面, 底面] — CylinderGeometry 材质组顺序
     var key = 'chipMats' + color;
     if (matCache[key]) return matCache[key];
-    var side = new THREE.MeshStandardMaterial({ map: chipSideTexture(), color: color, roughness: 0.42, envMapIntensity: 0.5 });
+    var side = new THREE.MeshStandardMaterial({ map: chipSideTexture(color), roughness: 0.42, envMapIntensity: 0.5 }); // 线三第三轮: 侧面贴图已烘焙本色, 材质不再叠色
     var top = new THREE.MeshStandardMaterial({ map: chipTopTexture(color), roughness: 0.34, envMapIntensity: 0.6 });
     var mats = [side, top, top];
     matCache[key] = mats;
@@ -1002,7 +1080,7 @@
 
   function makeDealer(cfg) {
     var grp = new THREE.Group();
-    var dressMat = new THREE.MeshStandardMaterial({ color: cfg.dress, roughness: 0.42, metalness: 0.08 });
+    var dressMat = new THREE.MeshStandardMaterial({ color: cfg.dress, roughness: 0.38, metalness: 0.08, envMapIntensity: 0.4 }); // 线三精修: 礼服提一点缎面光 (回退造型与 GLB 荷官的缎面口径对齐)
     var skinMat = stdMat('skin', { color: SKIN, roughness: 0.62 });
     var goldMat = stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 });
     // 礼服裙身: Lathe 曲线 (裙摆→腰→胸→肩)
@@ -1030,6 +1108,8 @@
     head.position.y = 1.42; grp.add(head);
     var necklace = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.011, 8, 18), goldMat);
     necklace.position.set(0, 1.17, 0.045); necklace.rotation.x = 1.15; grp.add(necklace);
+    var brooch = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 6), goldMat); // 线三精修: 三位荷官统一的金胸针 (造型一致性锚点, 与各自发色/裙色区分并存)
+    brooch.position.set(0, 1.13, 0.155); grp.add(brooch);
     // 发型 (三种, 发色按桌配置)
     var hairMat = new THREE.MeshStandardMaterial({ color: cfg.hair, roughness: 0.85 });
     var cap = new THREE.Mesh(new THREE.SphereGeometry(0.172, 16, 12), hairMat);
@@ -1417,7 +1497,7 @@
 
   function makeChair() { // 升级椅: 坐垫 + 靠背 + 描金边 (group 原点在地面, +Z 朝桌心)
     var grp = new THREE.Group();
-    var fab = stdMat('chairFab', { color: 0x7a2436, roughness: 0.65 });
+    var fab = stdMat('chairFab', { color: 0x3d1219, roughness: 0.9, envMapIntensity: 0.07 }); // 线三第二轮: 顶光面偏粉的根子是暖主光在低粗糙红面上的镜面分量——只动椅面自身: 色再压深且降饱和 (0x501622->0x3d1219)、粗糙 0.72->0.9 把高光摊散、env 0.22(默认)->0.07 砍掉环境反射的粉色泛光; 不动全局光与人物验收口径
     var seat = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.13, 0.56), fab);
     seat.position.y = 0.47; grp.add(seat);
     var back = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.66, 0.11), fab);
@@ -1437,34 +1517,64 @@
   /* ---------------- 陈设 ---------------- */
   function makeChandelier(x, z) { // 金色吊灯: 吊杆 + 双环 + 水晶球 + 光晕 + 点光源
     var grp = new THREE.Group(); grp.position.set(x, 0, z);
+    var lodParts = []; // 线三第四轮: 单盏 3,632 tris 里水晶球/坠/双环占 3.2k, 远盏整盏降段 (灯位即桌位, 与桌同距切换)
     var goldMat = stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 });
     var stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.5, 8), goldMat);
     stem.position.y = 6.25; grp.add(stem);
+    lodPart(lodParts, stem, new THREE.CylinderGeometry(0.03, 0.03, 1.5, 6));
     var ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.035, 8, 28), goldMat);
     ring1.rotation.x = Math.PI / 2; ring1.position.y = 5.5; grp.add(ring1);
+    lodPart(lodParts, ring1, new THREE.TorusGeometry(0.72, 0.035, 6, 18));
     var ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.028, 8, 22), goldMat);
     ring2.rotation.x = Math.PI / 2; ring2.position.y = 5.14; grp.add(ring2);
+    lodPart(lodParts, ring2, new THREE.TorusGeometry(0.44, 0.028, 6, 14));
     var crysMat = stdMat('crystal', { color: 0xffe2b0, emissive: 0xffbe78, emissiveIntensity: 0.9, roughness: 0.2 });
+    var crLo = new THREE.SphereGeometry(0.05, 5, 4), cr2Lo = new THREE.SphereGeometry(0.04, 5, 4);
     for (var i = 0; i < 8; i++) {
       var a = i / 8 * Math.PI * 2;
       var cr = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 6), crysMat);
       cr.position.set(Math.cos(a) * 0.72, 5.38, Math.sin(a) * 0.72); grp.add(cr);
+      lodPart(lodParts, cr, crLo);
       var cr2 = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), crysMat);
       cr2.position.set(Math.cos(a + 0.4) * 0.44, 5.02, Math.sin(a + 0.4) * 0.44); grp.add(cr2);
+      lodPart(lodParts, cr2, cr2Lo);
     }
+    var dropLo = new THREE.SphereGeometry(0.03, 4, 5);
     for (var di = 0; di < 8; di++) { // v3: 外环水晶坠 (拉长水滴, 发光材质与辉光呼应)
       var da = di / 8 * Math.PI * 2 + 0.39;
       var drop = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 8), crysMat);
       drop.scale.set(1, 2.1, 1);
       drop.position.set(Math.cos(da) * 0.72, 5.20, Math.sin(da) * 0.72); grp.add(drop);
+      lodPart(lodParts, drop, dropLo);
     }
     var core = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10), crysMat);
     core.position.y = 5.32; grp.add(core);
+    lodPart(lodParts, core, new THREE.SphereGeometry(0.13, 8, 6));
+    /* 线三精修: 吊灯本体细化——旧灯只有双环+光球, 近看是「铁环挂珠子」。
+     * 补: 外环 8 支象牙蜡烛 + 火苗锥 (灯具的语义来源)、中心下垂金坠、顶部小环收口。 */
+    var candleMat = stdMat('candle', { color: 0xf3e6cf, roughness: 0.55 });
+    var flameMat = stdMat('flame', { color: 0xffc46b, emissive: 0xff9d3c, emissiveIntensity: 1.6, roughness: 0.4 });
+    for (var ci = 0; ci < 8; ci++) {
+      var ca = ci / 8 * Math.PI * 2;
+      var candle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.11, 6), candleMat);
+      candle.position.set(Math.cos(ca) * 0.72, 5.56, Math.sin(ca) * 0.72); grp.add(candle);
+      var flame = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.055, 6), flameMat);
+      flame.position.set(Math.cos(ca) * 0.72, 5.645, Math.sin(ca) * 0.72); grp.add(flame);
+    }
+    var finial = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 8), goldMat);
+    finial.position.y = 5.13; finial.rotation.x = Math.PI; grp.add(finial);
+    var finDrop = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6), crysMat);
+    finDrop.position.y = 5.03; finDrop.scale.set(1, 1.5, 1); grp.add(finDrop);
+    lodPart(lodParts, finDrop, new THREE.SphereGeometry(0.032, 5, 4));
+    var topRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.02, 6, 16), goldMat);
+    topRing.rotation.x = Math.PI / 2; topRing.position.y = 5.86; grp.add(topRing);
+    lodPart(lodParts, topRing, new THREE.TorusGeometry(0.16, 0.02, 5, 12));
     var glow = glowSprite(0xffc978, 1.6, 0.34); // v3.4: 旧 3.4m/0.5 的光晕精灵比灯环 (直径 1.44m) 大一倍多, 截图里吊灯顶着大团雾 — 收到贴住灯具本体
     glow.position.y = 5.35; grp.add(glow);
     var light = new THREE.PointLight(0xffd9a0, 0.55, 19);
     light.position.y = 4.9; grp.add(light);
     scene.add(grp);
+    lodRegister(x, z, lodParts);
     return light;
   }
 
@@ -1492,34 +1602,57 @@
         stdMat('shelfLight', { color: 0xffd9a0, emissive: 0xffbe78, emissiveIntensity: 1.5, roughness: 0.4 }));
       strip.position.set(0, 0.80 + s * 1.05, -1.58); bar.add(strip);
       for (var b = 0; b < 9; b++) {
-        var bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.52, 8),
-          stdMat('bottle' + (b % bottleCols.length), {
-            color: bottleCols[b % bottleCols.length], roughness: 0.15, metalness: 0.1,
-            emissive: bottleCols[b % bottleCols.length], emissiveIntensity: 0.18
-          }));
-        bottle.position.set(-4.6 + b * 1.15 + (s % 2) * 0.3, 1.14 + s * 1.05, -1.82);
+        /* 线三精修: 瓶身按索引确定性地错高/错径 (0.86~1.18 倍), 并给每第三瓶加奶油色标贴环——
+         * 旧版 27 瓶同高同径, 远看是一排试管; 错落 + 标贴后才读作酒柜陈设。 */
+        var bVar = 0.86 + ((b * 7 + s * 3) % 5) * 0.08;
+        var bMat = stdMat('bottle' + (b % bottleCols.length), {
+          color: bottleCols[b % bottleCols.length], roughness: 0.15, metalness: 0.1,
+          emissive: bottleCols[b % bottleCols.length], emissiveIntensity: 0.18
+        });
+        var bx = -4.6 + b * 1.15 + (s % 2) * 0.3, bBase = 0.88 + s * 1.05; // 层板顶面 y
+        var bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.082 * bVar, 0.095, 0.52 * bVar, 8), bMat);
+        bottle.position.set(bx, bBase + 0.26 * bVar, -1.82);
         bar.add(bottle);
-        var neck = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.042, 0.20, 6), // v3: 瓶颈 + 金箔口
-          stdMat('bottle' + (b % bottleCols.length), {
-            color: bottleCols[b % bottleCols.length], roughness: 0.15, metalness: 0.1,
-            emissive: bottleCols[b % bottleCols.length], emissiveIntensity: 0.18
-          }));
-        neck.position.set(-4.6 + b * 1.15 + (s % 2) * 0.3, 1.48 + s * 1.05, -1.82);
+        if (b % 3 === 1) {
+          var label = new THREE.Mesh(new THREE.CylinderGeometry(0.097, 0.099, 0.16, 8),
+            stdMat('bottleLabel', { color: 0xe9dfc8, roughness: 0.7 }));
+          label.position.set(bx, bBase + 0.24 * bVar, -1.82); bar.add(label);
+        }
+        var neck = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.042, 0.20, 6), bMat); // v3: 瓶颈 + 金箔口
+        neck.position.set(bx, bBase + 0.52 * bVar + 0.08, -1.82);
         bar.add(neck);
         var foil = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.07, 6),
           stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
-        foil.position.set(-4.6 + b * 1.15 + (s % 2) * 0.3, 1.56 + s * 1.05, -1.82);
+        foil.position.set(bx, bBase + 0.52 * bVar + 0.20, -1.82);
         bar.add(foil);
       }
     }
     for (var st = 0; st < 5; st++) {
       var stoolSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.09, 14),
-        stdMat('chairFab', { color: 0x7a2436, roughness: 0.65 }));
+        stdMat('chairFab', { color: 0x3d1219, roughness: 0.9, envMapIntensity: 0.07 })); // 与 makeChair 同 key 同参 (缓存先到先得, 两处必须一致)
       stoolSeat.position.set(-4.4 + st * 2.2, 0.78, 1.6); bar.add(stoolSeat);
       var stoolPole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.74, 8),
         stdMat('chairPost', { color: 0x2a2a2e, roughness: 0.5, metalness: 0.4 }));
       stoolPole.position.set(-4.4 + st * 2.2, 0.38, 1.6); bar.add(stoolPole);
     }
+    /* 线三精修: 柜台立面补陈设——5 块金框嵌板 (与墙板语言呼应) + 黄铜脚踏杆 + 台面 4 只酒杯/1 瓶待斟酒,
+     * 旧柜台正面是一整块光板木箱, 走近没有任何落点。 */
+    for (var pf = 0; pf < 5; pf++) {
+      var pFrame = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.68, 0.025),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      pFrame.position.set(-4.4 + pf * 2.2, 0.58, 0.66); bar.add(pFrame);
+      var pIn = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.54, 0.03),
+        stdMat('barPanel', { color: 0x241207, roughness: 0.55 }));
+      pIn.position.set(-4.4 + pf * 2.2, 0.58, 0.665); bar.add(pIn);
+    }
+    var footRail = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 10.6, 8),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    footRail.rotation.z = Math.PI / 2; footRail.position.set(0, 0.22, 0.92); bar.add(footRail);
+    var glassMat = stdMat('glassCup', { color: 0xdfe9ea, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.38, envMapIntensity: 0.9 });
+    [-3.4, -1.1, 2.3, 4.1].forEach(function (gx2) {
+      var cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.11, 10, 1, true), glassMat);
+      cup.position.set(gx2, 1.25, 0.28); bar.add(cup);
+    });
     var barGlow = glowSprite(0xff9d5c, 5.5, 0.30);
     barGlow.position.set(0, 2.6, -1); bar.add(barGlow);
     scene.add(bar);
@@ -1555,17 +1688,22 @@
       scene.add(sm);
     }
     // v3: 大理石柱 (6 根环厅, 金顶金座) — 柱身用圆柱环, 细节靠材质与环境反射
+    /* 线三第五轮降段回收: 柱身/柱头/柱座 14->8 段、金箍 (7,12)->(4,8);
+     * 柱在 23.5m 半径上、最近机位 10m+ 开外, 轮廓偏差 <2px, 静态 -1,056 tris。 */
     for (var ci2 = 0; ci2 < 6; ci2++) {
       var ca2 = Math.PI / 6 + ci2 * Math.PI / 3;
       var colG = new THREE.Group();
       colG.position.set(Math.cos(ca2) * 23.5, 0, Math.sin(ca2) * 23.5);
-      var colMat = stdMat('column', { color: 0x4a2b1e, roughness: 0.36, metalness: 0.12, envMapIntensity: 0.75 });
-      var shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.62, 7, 14), colMat);
+      var colMat = stdMat('column', { map: columnTexture(), bumpMap: columnTexture(), bumpScale: 0.025, roughness: 0.38, metalness: 0.12, envMapIntensity: 0.75 }); // 线三精修: 凹槽纹贴图+bump 替纯色平涂
+      var shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.62, 7, 8), colMat);
       shaft.position.y = 3.5; colG.add(shaft);
-      var capC = new THREE.Mesh(new THREE.CylinderGeometry(0.70, 0.58, 0.34, 14),
+      var collar = new THREE.Mesh(new THREE.TorusGeometry(0.565, 0.028, 4, 8),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      collar.rotation.x = Math.PI / 2; collar.position.y = 3.4; colG.add(collar); // 线三精修: 柱身中段金箍, 与柱头柱座三段式呼应
+      var capC = new THREE.Mesh(new THREE.CylinderGeometry(0.70, 0.58, 0.34, 8),
         stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
       capC.position.y = 6.85; colG.add(capC);
-      var baseC = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.78, 0.5, 14), colMat);
+      var baseC = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.78, 0.5, 8), colMat);
       baseC.position.y = 0.25; colG.add(baseC);
       scene.add(colG);
     }
@@ -1579,6 +1717,10 @@
         new THREE.MeshStandardMaterial({ map: paintingTexture(pi2), roughness: 0.85 }));
       art.position.set(Math.cos(pa) * 26.12, 3.6, Math.sin(pa) * 26.12);
       art.lookAt(0, 3.6, 0); scene.add(art);
+      var backB = new THREE.Mesh(new THREE.BoxGeometry(2.02, 1.37, 0.04), // 线三精修: 画框背板 (深胡桃), 让画框从单层金板变成双层框体, 侧向看有厚度
+        stdMat('paintBack', { color: 0x1d110a, roughness: 0.6 }));
+      backB.position.set(Math.cos(pa) * 26.24, 3.6, Math.sin(pa) * 26.24);
+      backB.lookAt(0, 3.6, 0); scene.add(backB);
     });
     // v3: 吧台上方「摊牌」金字招牌 (发光字面 + 暖光晕)
     var sign = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 1.65),
@@ -1595,6 +1737,17 @@
       base.position.set(wx, 3.35, wz);
       base.lookAt(0, 3.35, 0);
       scene.add(base);
+      /* 线三精修: 壁灯补本体——旧版只有一块金板+光晕, 截图里是墙上飘着的白光球。
+       * 补半球金罩 (开口朝上, 上射光语义) + 罩内发光灯球, 光晕自此有了出处。 */
+      /* 线三第七轮: 壁灯降段——最近标准机位 19m+ 开外 (入座) / 25m (大厅), 罩 0.115m 约 8px、
+       * 灯球 0.045m 约 3px, 5/3 段与 8/6 段在该距离下无可辨差异。静态 -856 (8 盏: 罩 72->25, 球 80->20)。 */
+      var shade = new THREE.Mesh(new THREE.SphereGeometry(0.115, 5, 3, 0, Math.PI * 2, 0, Math.PI / 2),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      shade.position.set(wx * 0.992, 3.30, wz * 0.992);
+      shade.lookAt(0, 3.30, 0); scene.add(shade);
+      var bulb = new THREE.Mesh(new THREE.SphereGeometry(0.045, 5, 3),
+        stdMat('sconceBulb', { color: 0xffe2b0, emissive: 0xffbe78, emissiveIntensity: 1.4, roughness: 0.3 }));
+      bulb.position.set(wx * 0.988, 3.37, wz * 0.988); scene.add(bulb);
       var wGlow = glowSprite(0xffc978, 1.15, 0.42); // v3.4: 旧 1.7m/0.65 在截图里是悬空的白色光球, 收紧降透
       wGlow.position.set(wx * 0.985, 3.35, wz * 0.985);
       scene.add(wGlow);
@@ -1602,30 +1755,106 @@
   }
 
   var _paintTex = {};
-  function paintingTexture(idx) { // v3: 挂画画芯 (程序绘制: 山水 / 黑桃徽 / 河桥, 深色调配金框)
+  function paintingTexture(idx) { // 线三第三轮重绘: 旧版三幅是山水/黑桃徽/河桥抽象纹理, 与赌场主题无关;
+    // 新版三幅全是「有内容」的赌场主题画: 牌局特写 / 城市夜景 / 金筹码与骰子, 色调仍压在深色+金, 与大厅统一
     if (_paintTex[idx]) return _paintTex[idx];
     var c = mkCanvas(512, 320), g = c.getContext('2d');
-    var bg = g.createLinearGradient(0, 0, 0, 320);
-    bg.addColorStop(0, '#2c2438'); bg.addColorStop(1, '#171021');
-    g.fillStyle = bg; g.fillRect(0, 0, 512, 320);
-    if (idx === 0) { // 远山 + 落日
-      g.beginPath(); g.arc(356, 108, 40, 0, Math.PI * 2); g.fillStyle = '#e8a04c'; g.fill();
-      g.fillStyle = '#241a30';
-      g.beginPath(); g.moveTo(0, 320); g.lineTo(0, 210); g.lineTo(120, 130); g.lineTo(230, 220); g.lineTo(330, 150); g.lineTo(430, 235); g.lineTo(512, 190); g.lineTo(512, 320); g.closePath(); g.fill();
-      g.fillStyle = 'rgba(232,160,76,0.25)'; g.fillRect(0, 268, 512, 6);
-    } else if (idx === 1) { // 黑桃徽 + 光环
-      g.strokeStyle = 'rgba(216,164,65,0.7)'; g.lineWidth = 4;
-      g.beginPath(); g.arc(256, 160, 104, 0, Math.PI * 2); g.stroke();
-      g.lineWidth = 1.5; g.beginPath(); g.arc(256, 160, 90, 0, Math.PI * 2); g.stroke();
-      g.fillStyle = '#d4af37'; g.font = '170px serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('♠', 256, 168);
-    } else { // 河桥夜色
-      g.fillStyle = '#0f1830'; g.fillRect(0, 190, 512, 130);
-      g.strokeStyle = 'rgba(160,190,230,0.5)'; g.lineWidth = 3;
-      for (var wv = 0; wv < 5; wv++) { g.beginPath(); g.moveTo(30 + wv * 22, 226 + wv * 17); g.lineTo(150 + wv * 22, 226 + wv * 17); g.stroke(); }
-      g.strokeStyle = '#c9a227'; g.lineWidth = 7;
-      g.beginPath(); g.arc(256, 196, 130, Math.PI * 1.15, Math.PI * 1.85); g.stroke();
-      g.beginPath(); g.arc(150, 66, 22, 0, Math.PI * 2); g.fillStyle = '#f4ead0'; g.fill();
+    var seed = 31 + idx * 7; function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+    function miniCard(x, y, w, h, rank, suit, red, rot) { // 画内小牌面 (角标点数+花色+中央大花色)
+      g.save(); g.translate(x, y); g.rotate(rot);
+      g.fillStyle = '#f5efdd'; roundRectPath(g, -w / 2, -h / 2, w, h, w * 0.12); g.fill();
+      g.strokeStyle = 'rgba(160,140,100,0.7)'; g.lineWidth = 1.5; roundRectPath(g, -w / 2, -h / 2, w, h, w * 0.12); g.stroke();
+      g.fillStyle = red ? '#c0272d' : '#232026'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = 'bold ' + (w * 0.34) + 'px sans-serif'; g.fillText(rank, -w * 0.30, -h * 0.30);
+      g.font = (w * 0.62) + 'px sans-serif'; g.fillText(suit, 0, h * 0.10);
+      g.restore();
+    }
+    function ellipsePath(x, y, rx, ry) { // 椭圆路径: 用 scale+arc 实现 (不用 g.ellipse——冒烟桩 ctx 无此 API, 与全仓的桩兼容口径一致)
+      g.save(); g.translate(x, y); g.scale(1, ry / rx);
+      g.beginPath(); g.arc(0, 0, rx, 0, Math.PI * 2); g.restore();
+    }
+    function chipStack(x, yBase, colr, n, r) { // 画内筹码摞: 侧面分层椭圆
+      for (var i = 0; i < n; i++) {
+        g.fillStyle = colr; ellipsePath(x, yBase - i * 7, r, r * 0.36); g.fill();
+        g.fillStyle = 'rgba(244,241,230,0.85)';
+        for (var tI = 0; tI < 4; tI++) { var ta = tI * Math.PI / 2 + 0.4; g.fillRect(x + Math.cos(ta) * r * 0.78 - 2.5, yBase - i * 7 - 2, 5, 4); }
+        g.strokeStyle = 'rgba(0,0,0,0.25)'; g.lineWidth = 1; ellipsePath(x, yBase - i * 7, r, r * 0.36); g.stroke();
+      }
+    }
+    if (idx === 0) { // 「牌局」: 暖光下绿呢桌一角 + 摊开的牌与筹码塔
+      var bg0 = g.createRadialGradient(256, 130, 40, 256, 180, 380);
+      bg0.addColorStop(0, '#3a2c1c'); bg0.addColorStop(1, '#120c07');
+      g.fillStyle = bg0; g.fillRect(0, 0, 512, 320);
+      var spot = g.createRadialGradient(256, 40, 10, 256, 40, 300); // 顶部吊灯光锥
+      spot.addColorStop(0, 'rgba(255,214,140,0.35)'); spot.addColorStop(1, 'rgba(255,214,140,0)');
+      g.fillStyle = spot; g.beginPath(); g.moveTo(196, 0); g.lineTo(316, 0); g.lineTo(470, 320); g.lineTo(42, 320); g.closePath(); g.fill();
+      g.fillStyle = '#175233'; ellipsePath(256, 268, 300, 118); g.fill(); // 呢面
+      g.strokeStyle = 'rgba(216,164,65,0.85)'; g.lineWidth = 7; ellipsePath(256, 268, 300, 118); g.stroke();
+      g.strokeStyle = 'rgba(245,242,230,0.4)'; g.lineWidth = 3; ellipsePath(256, 268, 218, 82); g.stroke();
+      miniCard(196, 216, 74, 108, 'A', '♠', false, -0.16);
+      miniCard(268, 224, 74, 108, 'K', '♥', true, 0.10);
+      miniCard(340, 214, 74, 108, 'Q', '♠', false, 0.28);
+      chipStack(108, 268, '#c0272d', 6, 30);
+      chipStack(150, 276, '#2456a6', 4, 30);
+      chipStack(408, 270, '#d4af37', 7, 30);
+      chipStack(448, 278, '#e8e6df', 3, 30);
+      g.fillStyle = 'rgba(0,0,0,0.30)'; g.fillRect(0, 292, 512, 28); // 底部压暗收尾
+    } else if (idx === 1) { // 「夜城」: 赌场都市夜景 (楼群灯火 + 霓虹招牌 + 湿街反光)
+      var bg1 = g.createLinearGradient(0, 0, 0, 320);
+      bg1.addColorStop(0, '#131a3d'); bg1.addColorStop(0.62, '#1d1430'); bg1.addColorStop(1, '#0a0812');
+      g.fillStyle = bg1; g.fillRect(0, 0, 512, 320);
+      for (var st = 0; st < 70; st++) { g.fillStyle = 'rgba(255,246,220,' + (0.2 + rnd() * 0.6) + ')'; g.fillRect(rnd() * 512, rnd() * 120, 1.6, 1.6); }
+      g.beginPath(); g.arc(428, 52, 21, 0, Math.PI * 2); g.fillStyle = '#f4ead0'; g.fill();
+      g.beginPath(); g.arc(428, 52, 33, 0, Math.PI * 2); g.strokeStyle = 'rgba(244,234,208,0.22)'; g.lineWidth = 6; g.stroke();
+      var bx = -6;
+      while (bx < 512) { // 楼群剪影 + 窗光
+        var bw = 30 + rnd() * 44, bh = 120 + rnd() * 130;
+        g.fillStyle = '#070a18'; g.fillRect(bx, 268 - bh, bw, bh);
+        for (var wy = 268 - bh + 9; wy < 256; wy += 13) for (var wx = bx + 5; wx < bx + bw - 5; wx += 10)
+          if (rnd() < 0.42) { g.fillStyle = rnd() < 0.8 ? 'rgba(255,196,110,0.85)' : 'rgba(150,210,255,0.8)'; g.fillRect(wx, wy, 4, 5); }
+        bx += bw + 4;
+      }
+      g.save(); // 霓虹招牌 (主楼正面): 粉金双色发光字
+      g.shadowColor = '#ff5e8a'; g.shadowBlur = 16; g.fillStyle = '#ff8fab';
+      g.font = 'bold 44px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('赌 场', 150, 148);
+      g.shadowColor = '#f5d76e'; g.shadowBlur = 12; g.fillStyle = '#f5d76e';
+      g.font = 'bold 19px sans-serif'; g.fillText('CASINO', 150, 182);
+      g.restore();
+      g.fillStyle = '#05060c'; g.fillRect(0, 268, 512, 52); // 湿街: 楼光竖向拉影
+      for (var rf = 0; rf < 46; rf++) {
+        g.fillStyle = rnd() < 0.75 ? 'rgba(255,196,110,' + (0.05 + rnd() * 0.13) + ')' : 'rgba(255,120,160,' + (0.05 + rnd() * 0.10) + ')';
+        var rx = rnd() * 512; g.fillRect(rx, 270 + rnd() * 8, 2.4, 12 + rnd() * 30);
+      }
+    } else { // 「金筹」: 巨型金筹码 + 骰子 + 扇牌 (静物构图)
+      var bg2 = g.createRadialGradient(230, 150, 30, 256, 170, 360);
+      bg2.addColorStop(0, '#33241a'); bg2.addColorStop(1, '#0f0a06');
+      g.fillStyle = bg2; g.fillRect(0, 0, 512, 320);
+      miniCard(330, 128, 84, 124, 'A', '♥', true, 0.42);
+      miniCard(278, 118, 84, 124, 'A', '♣', false, 0.14);
+      miniCard(382, 140, 84, 124, 'A', '♦', true, 0.68);
+      g.beginPath(); g.arc(168, 168, 104, 0, Math.PI * 2); // 金筹码主体
+      var cg = g.createRadialGradient(140, 130, 20, 168, 168, 110);
+      cg.addColorStop(0, '#f0d47a'); cg.addColorStop(0.75, '#c9a227'); cg.addColorStop(1, '#8a6420');
+      g.fillStyle = cg; g.fill();
+      g.fillStyle = '#f4f1e6';
+      for (var ci3 = 0; ci3 < 6; ci3++) { g.save(); g.translate(168, 168); g.rotate(ci3 * Math.PI / 3); g.fillRect(-13, -102, 26, 30); g.restore(); }
+      g.lineWidth = 5; g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.beginPath(); g.arc(168, 168, 66, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = '#5c430e'; g.font = 'bold 52px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('100', 168, 160);
+      g.font = 'bold 20px sans-serif'; g.fillText('BB', 168, 196);
+      function die(x, y, s, dots) { // 骰子: 圆角白方 + 红/黑点
+        g.save(); g.translate(x, y); g.rotate(0.2);
+        g.fillStyle = '#f2eee2'; roundRectPath(g, -s / 2, -s / 2, s, s, s * 0.18); g.fill();
+        g.strokeStyle = 'rgba(120,105,80,0.6)'; g.lineWidth = 1.5; roundRectPath(g, -s / 2, -s / 2, s, s, s * 0.18); g.stroke();
+        g.fillStyle = '#c0272d';
+        dots.forEach(function (dp) { g.beginPath(); g.arc(dp[0] * s, dp[1] * s, s * 0.09, 0, Math.PI * 2); g.fill(); });
+        g.restore();
+      }
+      die(392, 238, 56, [[-0.22, -0.22], [0.22, -0.22], [0, 0], [-0.22, 0.22], [0.22, 0.22]]);
+      die(452, 262, 44, [[-0.2, -0.2], [0.2, 0.2]]);
+      g.fillStyle = 'rgba(0,0,0,0.30)'; g.fillRect(0, 292, 512, 28);
     }
     g.strokeStyle = 'rgba(216,164,65,0.5)'; g.lineWidth = 3; g.strokeRect(10, 10, 492, 300);
     var tex = new THREE.CanvasTexture(c);
@@ -1647,6 +1876,78 @@
     g.fillText('T A N P A I   ·   C A S I N O', 512, 205);
     _signTex = new THREE.CanvasTexture(c);
     return _signTex;
+  }
+
+  /* ---------------- 线三第三轮: 小道具贴图 (桌号牌 / 牌靴正面 / 音响格栅 / 出口牌) ---------------- */
+  function tableSignTexture(t, num) { // 立式桌号牌面: 深底金框 + 桌号大字 + 桌名 + 盲注档位 (与悬浮桌名牌同口径 formatBB)
+    var key = 'tsign' + t.id;
+    if (texCache[key]) return texCache[key];
+    var c = mkCanvas(512, 384), g = c.getContext('2d');
+    var bg = g.createLinearGradient(0, 0, 0, 384);
+    bg.addColorStop(0, '#221812'); bg.addColorStop(1, '#120c07');
+    g.fillStyle = bg; g.fillRect(0, 0, 512, 384);
+    g.strokeStyle = '#c9a227'; g.lineWidth = 8; g.strokeRect(14, 14, 484, 356);
+    g.lineWidth = 2; g.strokeStyle = 'rgba(216,164,65,0.55)'; g.strokeRect(30, 30, 452, 324);
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#f5d76e'; g.font = 'bold 168px sans-serif';
+    g.fillText(String(num), 158, 168);
+    g.font = 'bold 64px sans-serif'; g.fillText('号桌', 330, 168);
+    g.fillStyle = 'rgba(245,215,110,0.75)'; g.fillRect(70, 262, 372, 3);
+    var bbTxt = (window.PokerEngine && window.PokerEngine.formatBB)
+      ? window.PokerEngine.formatBB(t.sb, t.bb) + '/' + window.PokerEngine.formatBB(t.bb, t.bb) : (t.sb + '/' + t.bb);
+    g.fillStyle = '#f0e6cf'; g.font = 'bold 47px sans-serif';
+    g.fillText(t.name + ' · 盲注 ' + bbTxt + ' BB', 256, 306);
+    g.fillStyle = 'rgba(245,215,110,0.6)'; g.font = 'bold 21px sans-serif';
+    g.fillText('T A N P A I   C A S I N O', 256, 62);
+    var tex = new THREE.CanvasTexture(c);
+    texCache[key] = tex;
+    return tex;
+  }
+  function shoeFaceTexture() { // 牌靴正面: 旧版纯色酒红板; 新版深红缎面 + 金边 + 出牌槽 + 「摊牌」字标, 近看是器物不是色块
+    if (texCache.shoeFace) return texCache.shoeFace;
+    var c = mkCanvas(256, 128), g = c.getContext('2d');
+    var bg = g.createLinearGradient(0, 0, 0, 128);
+    bg.addColorStop(0, '#571e29'); bg.addColorStop(1, '#2a0a10');
+    g.fillStyle = bg; g.fillRect(0, 0, 256, 128);
+    g.strokeStyle = 'rgba(216,164,65,0.9)'; g.lineWidth = 4; g.strokeRect(6, 6, 244, 116);
+    g.fillStyle = '#0d0508'; g.fillRect(28, 22, 200, 17); // 出牌槽 (深缝)
+    g.fillStyle = 'rgba(255,255,255,0.20)'; g.fillRect(28, 39, 200, 3);
+    g.fillStyle = '#f5d76e'; g.font = 'bold 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('摊 牌', 128, 76);
+    g.fillStyle = 'rgba(245,215,110,0.65)'; g.font = 'bold 15px sans-serif';
+    g.fillText('D E A L I N G   S H O E', 128, 106);
+    var tex = new THREE.CanvasTexture(c);
+    texCache.shoeFace = tex;
+    return tex;
+  }
+  function speakerTexture() { // 高位音响正面: 深底 + 圆形低音单元 + 高音孔 + 网点格栅
+    if (texCache.speaker) return texCache.speaker;
+    var c = mkCanvas(128, 192), g = c.getContext('2d');
+    g.fillStyle = '#101014'; g.fillRect(0, 0, 128, 192);
+    g.strokeStyle = 'rgba(200,170,90,0.5)'; g.lineWidth = 3; g.strokeRect(5, 5, 118, 182);
+    g.beginPath(); g.arc(64, 118, 42, 0, Math.PI * 2); g.fillStyle = '#1d1d24'; g.fill();
+    g.lineWidth = 5; g.strokeStyle = '#33333e'; g.stroke();
+    g.beginPath(); g.arc(64, 118, 24, 0, Math.PI * 2); g.fillStyle = '#26262e'; g.fill();
+    g.beginPath(); g.arc(64, 118, 9, 0, Math.PI * 2); g.fillStyle = '#3c3c48'; g.fill();
+    g.beginPath(); g.arc(64, 42, 13, 0, Math.PI * 2); g.fillStyle = '#26262e'; g.fill();
+    g.lineWidth = 3; g.strokeStyle = '#3c3c48'; g.stroke();
+    g.fillStyle = 'rgba(255,255,255,0.10)';
+    for (var gy = 8; gy < 192; gy += 7) for (var gx = 8; gx < 128; gx += 7) g.fillRect(gx, gy, 1.6, 1.6);
+    var tex = new THREE.CanvasTexture(c);
+    texCache.speaker = tex;
+    return tex;
+  }
+  function exitTexture() { // 安全出口应急牌: 绿底白字 (自发光材质贴面, 远看也认得出)
+    if (texCache.exitSign) return texCache.exitSign;
+    var c = mkCanvas(256, 96), g = c.getContext('2d');
+    g.fillStyle = '#0d7a3d'; g.fillRect(0, 0, 256, 96);
+    g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 4; g.strokeRect(5, 5, 246, 86);
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = 'bold 42px sans-serif'; g.fillText('安全出口', 128, 40);
+    g.font = 'bold 19px sans-serif'; g.fillText('E X I T', 128, 74);
+    var tex = new THREE.CanvasTexture(c);
+    texCache.exitSign = tex;
+    return tex;
   }
 
   /* ---------------- v1.13 场景叙事层: 楼梯 / 红绳围观者 / 棕榈 / 拱形扇窗 ----------------
@@ -1701,40 +2002,66 @@
     _archTex = new THREE.CanvasTexture(c);
     return _archTex;
   }
-  function makeGuest(i) { // 围观者: 男=西装筒身, 女=礼服 Lathe; 头+发盖, 共 ≤5 件
+  function makeGuest(i) { // 围观者: 男=西装筒身, 女=礼服 Lathe; 头+发盖 (+线三精修配饰后个别 6-7 件)
+    /* 线三第五轮降段回收: 围观者最近机位也在 8m 开外 (大厅出生点约 13m、入座约 21m),
+     * 头/发盖 (10,8)->(6,5)、礼服 Lathe 10->8、躯干 10->8、腿 8->6、礼帽 12->8、发髻 (8,6)->(6,5),
+     * 静态 -2,544 tris; 近景裁图对照无可辨差异 (见 PROGRESS 第五轮)。 */
     var grp = new THREE.Group();
     var female = i % 3 === 1;
     var suitCols = [0x26232c, 0x33302e, 0x1f2a38, 0x3a2430, 0x2c3436];
     var dressCols = [0x711c2a, 0x27435f, 0x54304e, 0x6e5636];
-    var skinMat = stdMat('skin', { color: SKIN, roughness: 0.62 });
+    /* 线三精修: 围观者去复制人——旧版 12 人同肤色同发色池 (4 色) 同身高, 排成一排像兵马俑。
+     * 本轮: 肤色 3 档、发色 6 色 (含花白/栗色)、发盖加厚加大 (旧发盖太薄, 远看人人像光头)、
+     * 男士隔人配领带/个别人戴礼帽、女士隔人加发髻, 身高错落在摆放处缩放。 */
+    var skinMat = stdMat('guestSkin' + (i % 3), { color: [0xf2c49b, 0xd9a066, 0x9c6b43][i % 3], roughness: 0.62 });
     if (female) {
       var pts = [];
       [[0.21, 0.02], [0.19, 0.3], [0.115, 0.62], [0.10, 0.78], [0.115, 0.95], [0.075, 1.04]].forEach(function (p) {
         pts.push(new THREE.Vector2(p[0], p[1]));
       });
-      var dress = new THREE.Mesh(new THREE.LatheGeometry(pts, 10),
+      var dress = new THREE.Mesh(new THREE.LatheGeometry(pts, 8),
         new THREE.MeshStandardMaterial({ color: dressCols[i % dressCols.length], roughness: 0.6 }));
       dress.position.y = 0.42; grp.add(dress);
-      var legsG = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.44, 8),
+      var legsG = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.44, 6),
         stdMat('guestLeg', { color: 0x1c1a1e, roughness: 0.8 }));
       legsG.position.y = 0.22; grp.add(legsG);
     } else {
-      var legs = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, 0.82, 8),
+      var legs = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.135, 0.82, 6),
         stdMat('guestLeg', { color: 0x1c1a1e, roughness: 0.8 }));
       legs.position.y = 0.41; grp.add(legs);
-      var torsoG = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.62, 10),
+      var torsoG = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.62, 8),
         new THREE.MeshStandardMaterial({ color: suitCols[i % suitCols.length], roughness: 0.75 }));
       torsoG.position.y = 1.12; grp.add(torsoG);
       var shirtBit = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.3, 0.02),
         stdMat('guestShirt', { color: 0xe8e2d2, roughness: 0.7 }));
       shirtBit.position.set(0, 1.16, 0.135); grp.add(shirtBit);
+      if (i % 2 === 0) { // 领带 (隔人一条, 三色轮换)
+        var tie = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.3, 0.012),
+          stdMat('guestTie' + (i % 3), { color: [0x8c1f2f, 0x27435f, 0xc9a227][i % 3], roughness: 0.6 }));
+        tie.position.set(0, 1.15, 0.148); grp.add(tie);
+      }
+      if (i % 5 === 2) { // 礼帽 (个别男士): 帽檐 + 帽筒
+        var brim = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.016, 8),
+          stdMat('guestHat', { color: 0x1c1a20, roughness: 0.85 }));
+        brim.position.y = 1.665; grp.add(brim);
+        var topHat = new THREE.Mesh(new THREE.CylinderGeometry(0.104, 0.112, 0.11, 8),
+          stdMat('guestHat', { color: 0x1c1a20, roughness: 0.85 }));
+        topHat.position.y = 1.72; grp.add(topHat);
+      }
     }
-    var head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 10, 8), skinMat);
+    var head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 6, 5), skinMat);
     head.position.y = 1.58; grp.add(head);
-    var hair = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8),
-      stdMat('guestHair' + (i % 4), { color: [0x191410, 0x3a2a18, 0x55504a, 0x0e0c0a][i % 4], roughness: 0.95 }));
-    hair.position.set(0, 1.615, -0.012); hair.scale.set(1, 0.78, 1); grp.add(hair);
-    if (female) hair.scale.set(1, 1.5, 1), hair.position.y = 1.52;
+    var hair = new THREE.Mesh(new THREE.SphereGeometry(0.11, 6, 5),
+      stdMat('guestHair' + (i % 6), { color: [0x191410, 0x3a2a18, 0x55504a, 0x0e0c0a, 0x8a8578, 0x6e3520][i % 6], roughness: 0.95 }));
+    hair.position.set(0, 1.62, -0.02); hair.scale.set(1.03, 0.88, 1.03); grp.add(hair);
+    if (female) {
+      hair.scale.set(1.03, 1.5, 1.03); hair.position.y = 1.52;
+      if (i % 2 === 0) { // 发髻 (隔位女士): 脑后小球, 与披发款分开
+        var bun = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 5),
+          stdMat('guestHair' + (i % 6), { color: [0x191410, 0x3a2a18, 0x55504a, 0x0e0c0a, 0x8a8578, 0x6e3520][i % 6], roughness: 0.95 }));
+        bun.position.set(0, 1.66, -0.095); grp.add(bun);
+      }
+    }
     grp.userData.phase = i * 1.73;
     grp.userData.baseY = 0;
     return grp;
@@ -1749,6 +2076,13 @@
     for (var si = 0; si < nSteps; si++) {
       var step = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.24, 0.62), stepMat);
       step.position.set(0, 0.12 + si * 0.26, -si * 0.6); stair.add(step);
+      /* 线三精修: 红毯踏面 + 踏步前缘金条——旧台阶是整块木纹箱叠罗汉, 补这两样才读作「楼梯」而不是「木架子」。 */
+      var runner = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.02, 0.56),
+        stdMat('stairRunner', { color: 0x711c2a, roughness: 0.9 }));
+      runner.position.set(0, 0.25 + si * 0.26, -si * 0.6); stair.add(runner);
+      var nosing = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.03, 0.035),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      nosing.position.set(0, 0.225 + si * 0.26, -si * 0.6 + 0.30); stair.add(nosing);
     }
     var landing = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.24, 1.6), stepMat);
     landing.position.set(0, 0.12 + nSteps * 0.26, -nSteps * 0.6 - 0.5); stair.add(landing);
@@ -1778,8 +2112,17 @@
       var foot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.04, 12), goldMat);
       foot.position.set(x, 0.02, -12.4); ropeGrp.add(foot);
     });
-    for (var sp = 0; sp < postXs.length - 1; sp++) { // 每跨两段圆柱模拟绳索下垂弧线
+    for (var sp = 0; sp < postXs.length - 1; sp++) { // 线三精修: 绳索改贝塞尔悬链管 (控制点下压出垂弧), 旧两段圆柱在跨中是硬折角 V 形; 桩环境无 TubeGeometry 时回退两段圆柱
       var x0 = postXs[sp], x1 = postXs[sp + 1], xm = (x0 + x1) / 2;
+      var ropeMesh = null;
+      if (THREE.TubeGeometry && THREE.QuadraticBezierCurve3) {
+        try {
+          var curve = new THREE.QuadraticBezierCurve3(
+            new THREE.Vector3(x0, 0.9, -12.4), new THREE.Vector3(xm, 0.62, -12.4), new THREE.Vector3(x1, 0.9, -12.4));
+          ropeMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.032, 5), ropeMat);
+        } catch (e) { ropeMesh = null; }
+      }
+      if (ropeMesh) { ropeGrp.add(ropeMesh); continue; }
       [[x0, 0.9, xm, 0.7], [xm, 0.7, x1, 0.9]].forEach(function (seg) {
         var dx = seg[2] - seg[0], dy = seg[3] - seg[1];
         var len = Math.sqrt(dx * dx + dy * dy);
@@ -1791,6 +2134,7 @@
     }
     for (var gi = 0; gi < 12; gi++) {
       var guest = makeGuest(gi);
+      guest.scale.setScalar(0.94 + ((gi * 29) % 10) * 0.016); // 线三精修: 身高 0.94~1.08 错落, 破「同一模子量产」感
       var gx = -11 + gi * 2.0 + ((gi * 37) % 10) / 14;
       guest.position.set(gx, 0, -13.35 - ((gi * 53) % 10) / 22);
       guest.lookAt(gx * 0.6, 0, 0);
@@ -1798,41 +2142,71 @@
       scene.add(guest);
       crowdFigs.push(guest);
     }
-    /* --- 棕榈 (四角点缀): 陶土盆 + 弯干 + 羽状叶冠 --- */
+    /* --- 棕榈 (四角点缀): 陶土盆 + 弯干 + 羽状叶冠 (线三第七轮降段: 单棵 680->360, 四棵静态 -1,280; 盆 10->8、盆口环 6/12->4/8、土面 10->8、干 7->5、叶锥 5 段闭口->4 段开口、椰子 7/5->5/3、影盘 20->12; 最近标准机位 14.6m 外目检无差, 见本轮小节) --- */
     [[-14.5, 5.5], [14.5, 5.5], [-13.8, -14.8], [15.5, -13.5]].forEach(function (pp, pi) {
       addCollider(pp[0], pp[1], 0.62); // 棕榈陶盆碰撞
       var palm = new THREE.Group(); palm.position.set(pp[0], 0, pp[1]);
-      var pot = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.55, 10),
+      var pot = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.26, 0.55, 8),
         stdMat('palmPot', { color: 0x6e4526, roughness: 0.8 }));
       pot.position.y = 0.28; palm.add(pot);
+      var potRim = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.028, 4, 8),
+        stdMat('palmPot', { color: 0x6e4526, roughness: 0.8 }));
+      potRim.rotation.x = Math.PI / 2; potRim.position.y = 0.56; palm.add(potRim); // 线三精修: 盆口卷边 + 土面, 盆不再是光筒
+      var soil = new THREE.Mesh(new THREE.CircleGeometry(0.31, 8),
+        stdMat('palmSoil', { color: 0x2a1a0e, roughness: 1 }));
+      soil.rotation.x = -Math.PI / 2; soil.position.y = 0.545; palm.add(soil);
       var trunkMat = stdMat('palmTrunk', { color: 0x5a4630, roughness: 0.95 });
       for (var ts = 0; ts < 3; ts++) {
-        var segT = new THREE.Mesh(new THREE.CylinderGeometry(0.075 - ts * 0.012, 0.09 - ts * 0.012, 0.62, 7), trunkMat);
+        var segT = new THREE.Mesh(new THREE.CylinderGeometry(0.075 - ts * 0.012, 0.09 - ts * 0.012, 0.62, 5), trunkMat);
         segT.position.set(ts * 0.07 * (pi % 2 ? 1 : -1), 0.8 + ts * 0.55, 0); segT.rotation.z = (pi % 2 ? -1 : 1) * 0.1; palm.add(segT);
       }
       var leafMat = stdMat('palmLeaf', { color: 0x2c5d33, roughness: 0.9, side: THREE.DoubleSide });
-      for (var lf = 0; lf < 7; lf++) {
+      var leafMat2 = stdMat('palmLeaf2', { color: 0x38703d, roughness: 0.9, side: THREE.DoubleSide }); // 线三精修: 双色叶 (新叶亮/老叶沉) 破复制感
+      for (var lf = 0; lf < 9; lf++) {
+        /* 线三精修: 叶改两段式——基段上扬 + 末段下垂, 旧单锥直插读作「扫帚」; 叶数 7->9 且长短交错, 冠形才蓬松。 */
         var pivot = new THREE.Group();
         pivot.position.set(0.14 * (pi % 2 ? 1 : -1), 2.42, 0);
-        pivot.rotation.y = lf / 7 * Math.PI * 2 + pi;
-        var frond = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.35, 5), leafMat);
+        pivot.rotation.y = lf / 9 * Math.PI * 2 + pi + (lf % 2) * 0.16;
+        var lm = (lf % 3 === 0) ? leafMat2 : leafMat;
+        /* 线三第七轮: 叶锥降段——最近标准机位 14.6m 开外, 叶长约 1m、叶宽约 10px;
+         * 4 段 + 去底盖 (底盖藏在叶冠内、朝下不可见; 锥侧退化四边形仍计 2 三角, 故单锥 15->8)。
+         * 叶数 9 不变, 冠形不改。 */
+        var frond = new THREE.Mesh(new THREE.ConeGeometry(0.13, 1.05 + (lf % 3) * 0.16, 4, 1, true), lm);
         frond.scale.set(1, 1, 0.16);
-        frond.position.y = 0.6; pivot.add(frond);
-        pivot.rotation.x = 1.12 + (lf % 3) * 0.1; // 向外下垂
+        frond.position.y = 0.48; pivot.add(frond);
+        var tip = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.62, 4, 1, true), lm);
+        tip.scale.set(1, 1, 0.16);
+        tip.position.set(0, 0.98, 0.13); tip.rotation.x = 0.62; pivot.add(tip);
+        pivot.rotation.x = 1.06 + (lf % 3) * 0.12; // 向外下垂
         palm.add(pivot);
       }
-      var pShadow = shadowDisc(0.55, 0.4); pShadow.position.y = 0.012; palm.add(pShadow);
+      [-0.09, 0.1].forEach(function (cnx) { // 椰子簇 (冠下两颗; 线三第七轮: 7/5->5/3, 0.062m 在 14.6m 外约 6px)
+        var coco = new THREE.Mesh(new THREE.SphereGeometry(0.062, 5, 3),
+          stdMat('palmCoco', { color: 0x4a3418, roughness: 0.9 }));
+        coco.position.set(cnx, 2.3, 0.05); palm.add(coco);
+      });
+      var pShadow = shadowDisc(0.55, 0.4, 12); pShadow.position.y = 0.012; palm.add(pShadow);
       scene.add(palm);
     });
     /* --- 拱形扇窗 (后墙三扇, 暖光背板) --- */
     [72, 90, 108].forEach(function (deg) {
       var a = deg * Math.PI / 180;
       var wx = Math.sin(a) * 26.2, wz = -Math.cos(a) * 26.2;
+      var winFrame = new THREE.Mesh(new THREE.BoxGeometry(2.9, 4.2, 0.09), // 线三精修: 窗框体 (深铜)——旧窗是单张贴图平面贴墙, 斜看零厚度; 框体 + 窗台让窗成为墙上的构件
+        stdMat('winFrame', { color: 0x2a1a0c, roughness: 0.45, metalness: 0.35 }));
+      winFrame.position.set(wx * 1.004, 4.7, wz * 1.004);
+      winFrame.lookAt(0, 4.7, 0);
+      scene.add(winFrame);
       var win = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 3.9),
         new THREE.MeshBasicMaterial({ map: archWindowTexture(), transparent: true }));
       win.position.set(wx, 4.7, wz);
       win.lookAt(0, 4.4, 0);
       scene.add(win);
+      var sill = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.11, 0.2),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      sill.position.set(wx * 0.995, 2.62, wz * 0.995);
+      sill.lookAt(0, 2.62, 0);
+      scene.add(sill);
       var wGlow = glowSprite(0xffb45c, 3.8, 0.15); // v3.4: 窗前暖光晕收紧降透, 减少背景泛光洗色
       wGlow.position.set(wx * 0.97, 4.6, wz * 0.97);
       scene.add(wGlow);
@@ -1844,37 +2218,64 @@
 
   function buildTable(t, pos) {
     var grp = new THREE.Group(); grp.position.copy(pos);
+    var lodParts = []; // 线三第四轮: 本桌可降段件登记, 函数末尾 lodRegister
     var R = t.seats >= 6 ? 2.6 : (t.seats === 3 ? 1.9 : 1.6);
     // 地毯 + 假阴影 + 暖光池 (都在桌组外层地面, y 逐层错开防闪烁)
     var carpet = new THREE.Mesh(new THREE.CircleGeometry(R + 1.7, 30),
       new THREE.MeshStandardMaterial({ map: carpetTexture(), roughness: 0.95 }));
     carpet.rotation.x = -Math.PI / 2; carpet.position.y = 0.01;
     scene.add(carpet); carpet.position.x = pos.x; carpet.position.z = pos.z;
+    lodPart(lodParts, carpet, new THREE.CircleGeometry(R + 1.7, 16));
     var pool = new THREE.Mesh(new THREE.CircleGeometry(R + 1.1, 26),
       new THREE.MeshBasicMaterial({ map: glowTexture(), color: 0xffca7a, transparent: true, opacity: 0.10, blending: THREE.AdditiveBlending, depthWrite: false })); // v3.4: 0.16->0.10, 桌面光池此前给台呢盖了一层雾
     pool.rotation.x = -Math.PI / 2; pool.position.set(pos.x, 0.016, pos.z);
     scene.add(pool);
+    lodPart(lodParts, pool, new THREE.CircleGeometry(R + 1.1, 14));
     var felt = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.18, 36),
-      new THREE.MeshStandardMaterial({ map: feltTexture(), bumpMap: feltTexture(), bumpScale: 0.04, roughness: 0.92, envMapIntensity: 0.25 })); // v3.5: bumpMap 复用台呢图, 织物颗粒在主光下有微起伏, 不再是印平的图
+      new THREE.MeshStandardMaterial({ map: feltTexture(), bumpMap: feltTexture(), bumpScale: 0.055, roughness: 0.96, envMapIntensity: 0.12 })); // v3.5: bumpMap 复用台呢图, 织物颗粒在主光下有微起伏; 线三第二轮: 只动台呢自身——env 0.25->0.12 砍环境泛光、粗糙 0.92->0.96, 配合贴图再压一档 (见 feltTexture), 不动桌面光池与主光强度
     felt.position.y = 0.95; felt.receiveShadow = true; grp.add(felt);
+    lodPart(lodParts, felt, new THREE.CylinderGeometry(R, R, 0.18, 20));
     var rim = new THREE.Mesh(new THREE.TorusGeometry(R, 0.12, 12, 40),
-      new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.55 }));
+      new THREE.MeshStandardMaterial({ map: woodTexture(), bumpMap: woodTexture(), bumpScale: 0.018, roughness: 0.55, envMapIntensity: 0.3 }));
     rim.rotation.x = Math.PI / 2; rim.position.y = 1.02; grp.add(rim);
+    lodPart(lodParts, rim, new THREE.TorusGeometry(R, 0.12, 8, 20)); // 960->320 tris: 环带是单桌最大静态件, 远距下 20 段轮廓差约 3cm
     var trim = new THREE.Mesh(new THREE.TorusGeometry(R + 0.115, 0.016, 8, 40),
       stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
     trim.rotation.x = Math.PI / 2; trim.position.y = 1.06; grp.add(trim);
+    lodPart(lodParts, trim, new THREE.TorusGeometry(R + 0.115, 0.016, 5, 16));
+    /* 线三精修: 桌沿分层——旧桌沿只有一根光管圆环, 侧面看是一条弧线。
+     * 补上沿木线脚 (圆环上方收边) + 下沿金线 + 桌身木裙 (台呢圆柱之下收分 taper, 裙面正好落在木纹回纹带上),
+     * 桌子从「飞碟」变成有剖面层次的家具。 */
+    var bead = new THREE.Mesh(new THREE.TorusGeometry(R + 0.015, 0.026, 7, 32),
+      new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.5 }));
+    bead.rotation.x = Math.PI / 2; bead.position.y = 1.115; grp.add(bead);
+    lodPart(lodParts, bead, new THREE.TorusGeometry(R + 0.015, 0.026, 5, 16));
+    var beadGold = new THREE.Mesh(new THREE.TorusGeometry(R + 0.10, 0.013, 6, 32),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    beadGold.rotation.x = Math.PI / 2; beadGold.position.y = 0.945; grp.add(beadGold);
+    lodPart(lodParts, beadGold, new THREE.TorusGeometry(R + 0.10, 0.013, 5, 16));
+    var skirt = new THREE.Mesh(new THREE.CylinderGeometry(R + 0.02, R - 0.22, 0.42, 36, 1, true),
+      new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.6, side: THREE.DoubleSide }));
+    skirt.position.y = 0.68; grp.add(skirt);
+    lodPart(lodParts, skirt, new THREE.CylinderGeometry(R + 0.02, R - 0.22, 0.42, 20, 1, true));
     var base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.48, 0.9, 12),
       stdMat('tableBase', { color: 0x24242a, roughness: 0.45, metalness: 0.35 }));
     base.position.y = 0.45; grp.add(base);
     var baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.02, 8, 20),
       stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
     baseRing.rotation.x = Math.PI / 2; baseRing.position.y = 0.06; grp.add(baseRing);
+    lodPart(lodParts, baseRing, new THREE.TorusGeometry(0.47, 0.02, 6, 12));
     var tShadow = shadowDisc(R + 0.55, 0.5); tShadow.position.y = 0.006; grp.add(tShadow);
+    lodPart(lodParts, tShadow, new THREE.CircleGeometry(R + 0.55, 12));
     var seats = [], chairs = [];
+    var chairPostLo = new THREE.CylinderGeometry(0.05, 0.07, 0.42, 6); // 椅柱/椅脚 lo 几何 (本桌椅共用一份)
+    var chairFootLo = new THREE.CylinderGeometry(0.26, 0.3, 0.05, 10);
     for (var i = 0; i < t.seats; i++) {
       var ang = seatAngle(t.seats, i);
       var sx = Math.cos(ang) * (R + 0.75), sz = Math.sin(ang) * (R + 0.75);
       var chair = makeChair();
+      lodPart(lodParts, chair.children[3], chairPostLo); // makeChair 子序: 坐垫/靠背/金边/椅柱/椅脚
+      lodPart(lodParts, chair.children[4], chairFootLo);
       chair.position.set(sx, 0, sz);
       chair.rotation.y = Math.atan2(-Math.cos(ang), -Math.sin(ang)); // 椅面朝桌心
       grp.add(chair);
@@ -1897,11 +2298,14 @@
       stdMat('shoeBody', { color: 0x1c1a20, roughness: 0.35, metalness: 0.3 }));
     shoeBody.position.y = 0.085; shoeGrp.add(shoeBody);
     var shoeFace = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.13, 0.03),
-      stdMat('shoeFace', { color: 0x3d0f16, roughness: 0.4 }));
+      new THREE.MeshStandardMaterial({ map: shoeFaceTexture(), roughness: 0.4 })); // 线三第三轮: 正面换器物贴图 (金边/出牌槽/字标)
     shoeFace.position.set(0, 0.10, 0.235); shoeFace.rotation.x = -0.42; shoeGrp.add(shoeFace);
     var shoeTrim = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.018, 0.47),
       stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
     shoeTrim.position.y = 0.175; shoeGrp.add(shoeTrim);
+    var shoeCard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.006, 0.30), // 线三精修: 牌靴口探出的半张牌 (牌背朝上), 牌靴从「黑盒子」变成有功能的器物
+      [deckSide, deckSide, deckTop, deckSide, deckSide, deckSide]);
+    shoeCard.position.set(0, 0.085, 0.30); shoeCard.rotation.x = -0.18; shoeGrp.add(shoeCard);
     grp.add(shoeGrp);
     var trayGrp = new THREE.Group(); trayGrp.position.set(1.02, 1.045, -(R - 0.72)); trayGrp.rotation.y = -0.3;
     var trayBase = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.025, 0.48),
@@ -1915,8 +2319,62 @@
         stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
       rail.position.set(0.17 * rs, 0.03, 0); trayGrp.add(rail);
     });
+    for (var dc = 0; dc < 3; dc++) { // 线三精修: 弃牌盒里垫三张弃牌 (微旋叠放, 牌背朝上), 空盒子自此有「用过」的痕迹
+      var dcard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.004, 0.34),
+        [deckSide, deckSide, deckTop, deckSide, deckSide, deckSide]);
+      dcard.position.set((dc - 1) * 0.012, 0.026 + dc * 0.005, (dc % 2) * 0.01 - 0.005);
+      dcard.rotation.y = (dc - 1) * 0.14; trayGrp.add(dcard);
+    }
     grp.add(trayGrp);
-    // v3: 每座位前的筹码架 (桌沿内侧小托盘 + 三枚示意筹码)
+    /* 线三第三轮: 荷官器具补全——切牌卡 + 荷官筹码托 + 立式桌号牌 (均为极小几何, 账在 PROGRESS) */
+    var cutCard = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.005, 0.35), // 切牌卡: 亮黄塑料卡平放在牌靴前, 是桌面上最跳的一块色, 真实牌局标配
+      new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.45, envMapIntensity: 0.5 }));
+    cutCard.position.set(-0.38, 1.047, -(R - 0.98)); cutCard.rotation.y = -0.34; grp.add(cutCard);
+    var dTray = new THREE.Group(); dTray.position.set(0.02, 1.045, -(R - 0.60)); // 荷官筹码托: 牌堆与牌靴之间, 荷官正手位
+    var dTrayBase = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.022, 0.18),
+      stdMat('shoeBody', { color: 0x1c1a20, roughness: 0.35, metalness: 0.3 }));
+    dTray.add(dTrayBase);
+    var dChipGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.018, 8);
+    var dChipGeoLo = new THREE.CylinderGeometry(0.05, 0.05, 0.018, 6);
+    var dStackH = [2, 3, 2, 2];
+    for (var dti = 0; dti < 4; dti++) {
+      var dMats = chipMats(CHIP_COLORS[dti % CHIP_COLORS.length]);
+      for (var dth = 0; dth < dStackH[dti]; dth++) {
+        var dchip = new THREE.Mesh(dChipGeo, dMats);
+        lodPart(lodParts, dchip, dChipGeoLo);
+        dchip.position.set(-0.195 + dti * 0.13, 0.020 + dth * 0.0185, 0);
+        dTray.add(dchip);
+      }
+    }
+    grp.add(dTray);
+    var tNum = tableOrder.length + 1; // buildTable 按桌序调用, push 在函数后段, 此刻 length 即已建桌数
+    var signGrp = new THREE.Group();
+    var sAng = -Math.PI / 2 - 0.85; // 落点: 地面立牌 (桌外地毯边, 荷官左前方)——台面荷官区已有牌堆/牌靴/双托, 再塞立牌必与小桌的牌靴/座位筹码架打架, 地面立牌是扑克室常见的迎宾式桌号牌且零对局干扰
+    signGrp.position.set(Math.cos(sAng) * (R + 1.25), 0, Math.sin(sAng) * (R + 1.25));
+    signGrp.rotation.y = Math.PI / 2 - sAng; // 牌面朝外 (迎走近的玩家), 背面同图, 桌侧回看也能读
+    var signBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.035, 0.30),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    signBase.position.y = 0.018; signGrp.add(signBase);
+    [-0.19, 0.19].forEach(function (px) {
+      var post = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.56, 0.045),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      post.position.set(px, 0.31, 0); signGrp.add(post);
+    });
+    var signTexMat = new THREE.MeshStandardMaterial({ map: tableSignTexture(t, tNum), roughness: 0.5 });
+    var signBackTex = tableSignTexture(t, tNum).clone(); // 背面须水平翻转: 同一张图贴 -z 面会镜像, 字会反
+    if (THREE.RepeatWrapping !== undefined) signBackTex.wrapS = THREE.RepeatWrapping;
+    if (signBackTex.repeat && signBackTex.repeat.set) signBackTex.repeat.set(-1, 1);
+    signBackTex.needsUpdate = true;
+    var signBackMat = new THREE.MeshStandardMaterial({ map: signBackTex, roughness: 0.5 });
+    var signEdgeMat = stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 });
+    var signPanel = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.50, 0.03),
+      [signEdgeMat, signEdgeMat, signEdgeMat, signEdgeMat, signTexMat, signBackMat]); // 正反两面同图且都正读
+    signPanel.position.y = 0.86; signGrp.add(signPanel);
+    grp.add(signGrp);
+    addCollider(pos.x + signGrp.position.x, pos.z + signGrp.position.z, 0.34); // 立牌不可穿
+    // v3: 每座位前的筹码架; 线三精修: 三枚平铺示意筹码 -> 三摞筹码塔 (高 2/4/3 错落, 与对局中的下注筹码塔同语言) + 托盘加两道分隔棱
+    var stackChipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 10); // 10 段够圆 (筹码直径 11cm, 近景也不显棱), 省约 1/5 塔面数
+    var stackChipGeoLo = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 6); // 线三第四轮: 远桌筹码塔降到 6 段 (塔是远桌第二大静态项)
     for (var rk = 0; rk < t.seats; rk++) {
       var rang = seatAngle(t.seats, rk);
       var rack = new THREE.Group();
@@ -1925,11 +2383,21 @@
       var tray = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.022, 0.17),
         stdMat('rackTray', { color: 0x241a12, roughness: 0.5 }));
       rack.add(tray);
+      [-0.055, 0.055].forEach(function (dvx) {
+        var divider = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.014, 0.15),
+          stdMat('rackTray', { color: 0x241a12, roughness: 0.5 }));
+        divider.position.set(dvx, 0.016, 0); rack.add(divider);
+      });
+      var stackH = [2, 4, 3];
       for (var rc = 0; rc < 3; rc++) {
-        var rchip = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.02, 16), chipMats(CHIP_COLORS[(rk + rc) % CHIP_COLORS.length]));
-        rchip.position.set(-0.11 + rc * 0.11, 0.021 + (rc % 2) * 0.02, 0);
-        rchip.castShadow = true;
-        rack.add(rchip);
+        var stackMats = chipMats(CHIP_COLORS[(rk + rc) % CHIP_COLORS.length]);
+        for (var rh = 0; rh < stackH[rc]; rh++) {
+          var schip = new THREE.Mesh(stackChipGeo, stackMats);
+          lodPart(lodParts, schip, stackChipGeoLo);
+          schip.position.set(-0.11 + rc * 0.11, 0.021 + rh * 0.0205, 0);
+          schip.castShadow = true;
+          rack.add(schip);
+        }
       }
       grp.add(rack);
     }
@@ -1940,6 +2408,7 @@
     title.position.set(0, 2.75, 0); grp.add(title);
     grp.traverse(function (o) { o.userData.tableId = t.id; });
     scene.add(grp);
+    lodRegister(pos.x, pos.z, lodParts);
     tableOrder.push(t.id);
     tables[t.id] = {
       group: grp, dealer: dealer, center: pos.clone(), seats: seats, chairs: chairs, title: title, R: R,
@@ -2555,7 +3024,7 @@
     var rim = new THREE.DirectionalLight(0xff8f5e, 0.35); rim.position.set(-8, 7, -9); scene.add(rim); // 橙红轮廓光 (无阴影, 成本低)
     // 大理石地面 (程序化纹理; v3: 略提金属度/降粗糙, 环境图给出镜面反射感, 不上实时反射探针)
     var floor = new THREE.Mesh(new THREE.CircleGeometry(30, 44),
-      new THREE.MeshStandardMaterial({ map: marbleTexture(), bumpMap: marbleTexture(), bumpScale: 0.03, roughness: 0.44, metalness: 0.12, envMapIntensity: 0.35 })); // v3.5: bumpMap 让石纹/分缝有微起伏、roughness 0.36->0.44, 打破整面均匀镜面感 (此前读作塑料板)
+      new THREE.MeshStandardMaterial({ map: marbleTexture(), bumpMap: marbleTexture(), bumpScale: 0.02, roughness: 0.52, metalness: 0.08, envMapIntensity: 0.26 })); // 线三第二轮: 配合新地板构图——粗糙 0.44->0.52、env 0.35->0.26、金属 0.12->0.08, 压掉暖色环境反射的粉褐泛光; bump 0.03->0.02 (新纹脉稀疏, 起伏让给大板分缝)
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
     floorMesh = floor;
     var medallion = new THREE.Mesh(new THREE.CircleGeometry(2.7, 36),
@@ -2566,7 +3035,7 @@
     ring.rotation.x = -Math.PI / 2; ring.position.y = 0.012; scene.add(ring);
     // 墙体 (圆柱内壁, 深色墙板纹理) + 顶部描金腰线 + 天花
     var wall = new THREE.Mesh(new THREE.CylinderGeometry(27, 27, 11, 40, 1, true),
-      new THREE.MeshStandardMaterial({ map: wallTexture(), roughness: 0.9, side: THREE.BackSide }));
+      new THREE.MeshStandardMaterial({ map: wallTexture(), bumpMap: wallTexture(), bumpScale: 0.03, roughness: 0.9, side: THREE.BackSide, envMapIntensity: 0.12 })); // 线三精修: bump 让分板金线在斜光下有镶嵌厚度, 不再是印平的线
     wall.position.y = 5.5; scene.add(wall);
     var crown = new THREE.Mesh(new THREE.TorusGeometry(26.6, 0.07, 8, 56),
       stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
@@ -2574,6 +3043,86 @@
     var ceil = new THREE.Mesh(new THREE.CircleGeometry(27, 36),
       stdMat('ceil', { color: 0x0a0c10, roughness: 1 }));
     ceil.rotation.x = Math.PI / 2; ceil.position.y = 7; scene.add(ceil);
+    /* 线三精修: 天花结构——旧天花是纯黑圆盘, 吊灯吊杆插进虚空, 抬头/广角镜头上半幅全是黑洞。
+     * 补: 中央徽章盘 (与地面徽章同纹, 上下呼应) + 金环 + 8 根放射深木梁 + 中圈金环, 全是平价几何。 */
+    var ceilMed = new THREE.Mesh(new THREE.CircleGeometry(3.2, 36),
+      new THREE.MeshStandardMaterial({ map: medallionTexture(), roughness: 0.5, metalness: 0.2, envMapIntensity: 0.3 }));
+    ceilMed.rotation.x = Math.PI / 2; ceilMed.position.y = 6.97; scene.add(ceilMed);
+    var ceilRing = new THREE.Mesh(new THREE.TorusGeometry(3.35, 0.05, 8, 44),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    ceilRing.rotation.x = Math.PI / 2; ceilRing.position.y = 6.95; scene.add(ceilRing);
+    var beamMat = stdMat('ceilBeam', { color: 0x2a170d, roughness: 0.7 });
+    for (var bm = 0; bm < 8; bm++) {
+      var beam = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.16, 22.6), beamMat);
+      var ba = bm / 8 * Math.PI * 2 + Math.PI / 8;
+      beam.position.set(Math.cos(ba) * 14.6, 6.93, Math.sin(ba) * 14.6);
+      beam.rotation.y = -ba + Math.PI / 2; scene.add(beam);
+    }
+    var ceilRing2 = new THREE.Mesh(new THREE.TorusGeometry(12, 0.04, 8, 44),
+      stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+    ceilRing2.rotation.x = Math.PI / 2; ceilRing2.position.y = 6.94; scene.add(ceilRing2);
+    /* 线三精修: 墙板壁柱——圆柱墙面虽有贴图分板, 但整圈是一张皮, 中距离没有结构落点;
+     * 每 45° 一根深胡桃壁柱 + 正面金线, 把墙切成 8 个开间, 与贴图分板错开半格不打架。 */
+    var pilMat = stdMat('pilaster', { color: 0x2e1a12, roughness: 0.6 });
+    for (var pl = 0; pl < 8; pl++) {
+      var pa2 = pl / 8 * Math.PI * 2;
+      var pil = new THREE.Mesh(new THREE.BoxGeometry(0.55, 7, 0.16), pilMat);
+      pil.position.set(Math.cos(pa2) * 26.78, 3.5, Math.sin(pa2) * 26.78);
+      pil.lookAt(0, 3.5, 0); scene.add(pil);
+      var pilTrim = new THREE.Mesh(new THREE.BoxGeometry(0.07, 7, 0.03),
+        stdMat('gold', { color: GOLD, roughness: 0.3, metalness: 0.85 }));
+      pilTrim.position.set(Math.cos(pa2) * 26.68, 3.5, Math.sin(pa2) * 26.68);
+      pilTrim.lookAt(0, 3.5, 0); scene.add(pilTrim);
+    }
+    /* 线三第三轮: 真实赌场必备小物 (全是低成本小几何+贴图, 账在 PROGRESS)——监控球机/高位音响/安全出口牌。
+     * 大厅此前只有氛围陈设, 没有「运营中场所」的设施痕迹; 这三类小物专补凑近/抬头时的可信度。 */
+    var domeMat = stdMat('cctvDome', { color: 0x14161c, roughness: 0.22, metalness: 0.35, envMapIntensity: 0.9 });
+    var mountMat = stdMat('cctvMount', { color: 0x2a2a30, roughness: 0.5, metalness: 0.4 });
+    /* 线三第五轮: 球机下移内收——第三轮自查: 旧落点 (r=19.5, y≈6.5) 在常规机位只露边缘。
+     * 新落点 r=17、球 y≈6.2: 吊杆加长至触顶 (6.32-7.00, 天花 y=7.0; 梁在 22.5°+45°k, 与球机 45°+90°k 错开, 无穿模),
+     * 零几何净增 (只改落点与杆长)。 */
+    for (var cam = 0; cam < 4; cam++) {
+      var camA = Math.PI / 4 + cam * Math.PI / 2;
+      var camG = new THREE.Group();
+      camG.position.set(Math.cos(camA) * 17, 0, Math.sin(camA) * 17);
+      var mount = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.68, 8), mountMat);
+      mount.position.y = 6.66; camG.add(mount);
+      var domeBase = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.05, 10), mountMat);
+      domeBase.position.y = 6.30; camG.add(domeBase);
+      var dome = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 5, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), domeMat);
+      dome.position.y = 6.30; camG.add(dome);
+      var led = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.012),
+        stdMat('cctvLed', { color: 0xff2a2a, emissive: 0xff2020, emissiveIntensity: 1.6, roughness: 0.4 }));
+      led.position.set(0, 6.285, 0.125); camG.add(led);
+      camG.lookAt(0, 0, 0); // LED 朝厅心 (lookAt 只转水平向, 吊杆/球体对称不受影响)
+      scene.add(camG);
+    }
+    var spkMat = stdMat('speakerBox', { color: 0x17171c, roughness: 0.6 });
+    for (var spk = 0; spk < 4; spk++) {
+      var spkA = Math.PI / 8 + spk * Math.PI / 2 + 0.39;
+      var spkG = new THREE.Group();
+      spkG.position.set(Math.cos(spkA) * 26.35, 5.55, Math.sin(spkA) * 26.35);
+      var spkBox = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.74, 0.34), spkMat);
+      spkG.add(spkBox);
+      var spkFace = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.68),
+        new THREE.MeshStandardMaterial({ map: speakerTexture(), roughness: 0.8 }));
+      spkFace.position.z = 0.175; spkG.add(spkFace);
+      spkG.lookAt(0, 4.6, 0); // 略朝下朝厅心, 如真实壁挂音响的下倾安装
+      scene.add(spkG);
+    }
+    for (var ex = 0; ex < 2; ex++) {
+      var exA = ex === 0 ? 2.62 : 5.76; // 吧台侧与楼梯侧各一, 避开挂画 (0.85/2.5/4.35) 与拱窗位
+      var exG = new THREE.Group();
+      exG.position.set(Math.cos(exA) * 26.55, 3.05, Math.sin(exA) * 26.55);
+      var exBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.24, 0.07),
+        stdMat('exitBox', { color: 0xd8d5cc, roughness: 0.5 }));
+      exG.add(exBox);
+      var exFace = new THREE.Mesh(new THREE.PlaneGeometry(0.58, 0.215),
+        new THREE.MeshBasicMaterial({ map: exitTexture() }));
+      exFace.position.z = 0.037; exG.add(exFace);
+      exG.lookAt(0, 3.05, 0);
+      scene.add(exG);
+    }
     buildDecor();
     buildBackdrop();
     buildFpHand();
@@ -2657,6 +3206,8 @@
   function animate() {
     requestAnimationFrame(animate);
     var dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+    lodClock += dt; // 线三第四轮: 远桌 LOD 每 0.25s 评估一次 (6 个登记组、约 200 件, 成本可忽略)
+    if (lodClock > 0.25) { lodClock = 0; updateLOD(); }
     /* 自适应画质阶梯 (v3.4): 每 90 帧一个采样窗口, 规则三条——
      * 热身豁免: 开局 20 秒内、或 11MB 模型仍在加载 (modelsState==='loading') 时不采样并清空统计。
      *   v1.18 的旧机制没有豁免: 加载期解析/上传贴图的长帧把窗口均值毒化, 没开局就自降且永不恢复。

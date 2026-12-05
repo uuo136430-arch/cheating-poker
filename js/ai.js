@@ -400,8 +400,9 @@
    * 看 getView 的口径一致); 其他人读真实牌面。这是雾里看花对 AI 生效的唯一通道,
    * 权益模拟 (equityMC/equityPro) 统一经此函数取公共牌编码。 */
   function seenBoardCodes(e, p) {
-    return e.board.map(c => (p.viewFog && p.viewFog.street === e.street && p.viewFog.uid === c.uid)
-      ? codeOf({ rank: p.viewFog.rank, suit: p.viewFog.suit }) : codeOf(c));
+    // 猎杀修复 (通宵第九轮 R9d4): viewFog 改为按公共牌 uid 分键的假面表 (同街多雾并存), 此处按牌取假面
+    return e.board.map(c => (p.viewFog && p.viewFog[c.uid] && p.viewFog[c.uid].street === e.street)
+      ? codeOf({ rank: p.viewFog[c.uid].rank, suit: p.viewFog[c.uid].suit }) : codeOf(c));
   }
   function collectKnown(e, p) {
     const fixed = {};   // boardIdx -> code: 已知的未来公共牌 (透视=下一张, 预言=转牌/河牌位)
