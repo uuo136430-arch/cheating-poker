@@ -171,9 +171,6 @@
     pierce: { aim: 'opp', trace: 'silent', vsMe: 'info', reveal: 'full' }, // 完整牌面情报: 权益模拟按精确牌约束
     ruthless: { aim: 'opp', trace: 'public', vsMe: 'disrupt' },
     vindictive: { aim: 'self', trace: 'notice', vsMe: null },
-    impersonate: { aim: 'opp', trace: 'silent', vsMe: null }, // 目标是替身, 效果落在自己身上: 不构成来袭
-    bluffbet: { aim: 'self', trace: 'silent', vsMe: null }, // 只改自己下注的呈现, 不指向任何人
-    flee: { aim: 'self', trace: 'notice', vsMe: null },
     trap: { aim: 'opp', trace: 'silent', vsMe: 'disrupt' }, // 设局暗中进行, 触发才公开
     turnhost: { aim: 'self', trace: 'silent', vsMe: null },
     ferrypath: { aim: 'field', trace: 'silent', vsMe: null },
@@ -188,7 +185,7 @@
     warning: [], mindshield: ['manip'], counter: ['manip'], misdirect: ['manip'],
     counterplay: ['manip'], bodyshield: ['manip'], decoy: ['info'], aegis: ['disrupt'],
     stillness: ['disrupt'], counterintel: ['info'], // v1.21: 以静制动挡干扰 / 反间之计挡情报 (各挡本街第一个)
-    vindictive: ['manip'], flee: ['disrupt'], scoundrel: ['disrupt'], swapdream: ['info'],
+    vindictive: ['manip'], scoundrel: ['disrupt'], swapdream: ['info'],
     turnhost: ['manip', 'disrupt'] // v1.21 第二批: 反客为主不抵消任何技能 — 列入覆盖仅为让防御 EV 估算计入其「情报+破防」收益, 折价系数在 DEF_FACTOR2 里对攻击方取 1.0 (不挡, 攻击不打折)
   };
   function skillReady(o, k) { return !o.skillsUsed[k] && !(o.sealed && o.sealed[k]); }
@@ -270,8 +267,8 @@
    *   功力护罩 (挡干扰): 整街全挡 → 0.30。 */
   const DEF_FACTOR2 = {
     manip: { mindshield: 0.30, counter: 0.30, bodyshield: 0.28, misdirect: 0.55, counterplay: 0.45, vindictive: 0.30, turnhost: 1.0 },
-    info: { decoy: 0.22, counterintel: 0.30, swapdream: 0.45 }, // v1.21 反间之计: 情报被截成空白 (无假情报误导, 比娃娃略轻); 真假如梦: 数据全真只是左右互换, 误导性介于娃娃与反间之间
-    disrupt: { aegis: 0.30, stillness: 0.30, flee: 0.30, scoundrel: 0.30, turnhost: 1.0 } // v1.21 以静制动: 只挡本街第一个干扰, 与护罩同量级折价; 反客为主不抵消 — 攻击方不打折 (系数 1.0)
+    info: { decoy: 0.22, counterintel: 0.22, swapdream: 0.22 }, // v1.24 审计修复: 反间之计改发形态合格的假情报 (不再是「一无所获」的空白), 与替身娃娃同为「照假情报行动更糟」→ 同档 0.22 (原 0.30 是空白口径); v1.23 真假如梦同理
+    disrupt: { aegis: 0.30, stillness: 0.30, scoundrel: 0.30, turnhost: 1.0 } // v1.21 以静制动: 只挡本街第一个干扰, 与护罩同量级折价; 反客为主不抵消 — 攻击方不打折 (系数 1.0)
   };
   function defenseFactorFor(o, cls) {
     const dk = defenseKindOf(o);
@@ -411,6 +408,10 @@
     for (const it of (p.intel || [])) {
       if (it.stale) continue;
       if (it.kind === 'peek') {
+        const cd = parseCardId(it.cardId);
+        if (cd != null) fixed[e.board.length] = cd;
+      } else if (it.kind === 'shuffle') {
+        // v1.24 控牌洗牌自知顶牌: 与透视眼同口径落位 (下一张将发出的牌)
         const cd = parseCardId(it.cardId);
         if (cd != null) fixed[e.board.length] = cd;
       } else if (it.kind === 'prophecy') {
@@ -1389,9 +1390,7 @@
      * 小偷小摸: 与窃取牌序同族的牌堆情报 — 对调与否按「下一张对我方牌面的帮助」
      * 粗评 (点数 + 与公共牌/底牌的成对/同花潜力), 第二张明显更好才换;
      * 暗度陈仓: 主要价值是搅乱对手的牌序情报 — 桌上有未用 deckPeek 技能时出手,
-     * 否则低频随机搅局; 狐假虎威: 越早借名越能覆盖本手后续技能的点名, 翻前出手,
-     * 替身挑筹码最厚者 (名头最唬人); 虚张声势: 筹码深、本街有加注空间时出手
-     * (下注大脑是否真加注由其自身判断, 技能只负责把声势做大);
+     * 否则低频随机搅局;
      * 烂牌翻身: 弃牌堆非空且自己最差一张够烂时闭眼捞 (期望为正的随机重抽)。 */
     function planPierce() { return roll(0.85, 0.80, 0.85) ? planInfoOpp('pierce') : null; }
     function planResonance() {
@@ -1413,15 +1412,6 @@
       let pr = 0.18;
       if (anyOppSkill(e, p, k => SKILL_KB[k] && SKILL_KB[k].deckPeek)) pr = 0.65; // 有人靠牌序情报吃饭时, 沉底最值钱
       return rnd() < pr ? { type: 'ferrypath' } : null;
-    }
-    function planImpersonate() {
-      if (street !== 0 || rnd() >= 0.55) return null;
-      const t = pickTarget(e, p, rnd, { cls: 'info', base: 'chips' });
-      return t ? { type: 'impersonate', targetId: t.id } : null;
-    }
-    function planBluffbet() {
-      if (street > 1 || p.chips < 30 * e.bigBlind) return null;
-      return rnd() < 0.5 ? { type: 'bluffbet' } : null;
     }
     function planScrapflip() {
       if (!discardPoolOf(e).length) return null;
@@ -1663,8 +1653,6 @@
         case 'resonance': return e.board.length ? { type: 'resonance', boardIdx: 0 } : null;
         case 'peeksneak': { const pp = planPeeksneak(); return pp || { type: 'peeksneak', swap: false }; }
         case 'ferrypath': return { type: 'ferrypath' };
-        case 'impersonate': return tC ? { type: 'impersonate', targetId: tC.id } : null;
-        case 'bluffbet': return { type: 'bluffbet' };
         case 'scrapflip': return discardPoolOf(e).length ? { type: 'scrapflip', slot: worstSlot(p) } : null;
         case 'transplant': {
           const tp = planTransplant();
@@ -1698,7 +1686,6 @@
     }
 
     /* ---- 主流程: 按属性推导的组序依次尝试 ---- */
-    if (has('impersonate')) { const a = planImpersonate(); if (a) return a; }
     if (has('hypnosis')) { const a = planHypnosis(); if (a) return a; }
     if (has('deathstare')) { const a = planDeathstare(); if (a) return a; }
     if (has('listen')) { const a = planListen(); if (a) return a; }
@@ -1711,7 +1698,6 @@
     if (has('peek')) { const a = planPeek(); if (a) return a; }
     if (has('prophecy')) { const a = planProphecy(); if (a) return a; }
     if (has('resonance')) { const a = planResonance(); if (a) return a; }
-    if (has('bluffbet')) { const a = planBluffbet(); if (a) return a; }
     { const a = planDisruptValue(); if (a) return a; }
     if (has('recycle')) { const a = planRecycle(); if (a) return a; }
     if (has('swap')) { const a = planSwap(); if (a) return a; }
@@ -1732,7 +1718,7 @@
     if (F_HOR && mine.length > (2 - street)) {
       const border = ['hypnosis', 'deathstare', 'listen', 'markeye', 'intuition', 'stealseq', 'snipe', 'peek', 'prophecy',
         'seal', 'dreamfog', 'blindfold', 'forceplay', 'softpower', 'recycle', 'redraw', 'borrowknife', 'shuffle', 'observe',
-        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'impersonate', 'bluffbet', 'ruthless', 'trap', 'fogview', 'scrapflip'];
+        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'ruthless', 'trap', 'fogview', 'scrapflip'];
       for (const k of border) {
         if (!has(k)) continue;
         const a = forcedAction(k);
@@ -1745,7 +1731,7 @@
       const order = ['hypnosis', 'deathstare', 'listen', 'markeye', 'intuition', 'stealseq', 'snipe', 'peek', 'prophecy',
         'seal', 'dreamfog', 'blindfold', 'forceplay', 'softpower', 'recycle', 'swap', 'forge', 'redraw',
         'boardswap', 'transplant', 'borrowknife', 'shuffle', 'observe',
-        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'impersonate', 'bluffbet', 'ruthless', 'trap', 'fogview', 'scrapflip'];
+        'pierce', 'resonance', 'peeksneak', 'ferrypath', 'ruthless', 'trap', 'fogview', 'scrapflip'];
       for (const k of order) {
         if (!has(k)) continue;
         const a = forcedAction(k);
@@ -1804,8 +1790,9 @@
    * 以引擎的 forgedBy 责任标记为准, 与持有者是谁无关)。 */
   function aiBetPro(e, p, rnd) {
     omObserve(e, p);
+    const curBet = e.currentBet;
     const call = e.callAmount(p.id);
-    const pot = e.potTotal();
+    let pot = e.potTotal();
     const stack = p.chips;
     const maxTo = p.streetBet + stack;
     const minTo = e.minRaiseTo();
@@ -1852,13 +1839,13 @@
     if (catchP >= 0.99) {
       if (call === 0) {
         if (oppsN <= 3 && field.foldR > 0.42 && rnd() < 0.75) {
-          const r = rawRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.6));
+          const r = rawRaise(curBet + Math.max(e.bigBlind, pot * 0.6));
           if (r) return r;
         }
         return { type: 'check' };
       }
       if (oppsN <= 2 && field.foldR > 0.55 && rnd() < 0.4) {
-        const r = rawRaise(e.currentBet + Math.max(call * 2, pot * 0.8));
+        const r = rawRaise(curBet + Math.max(call * 2, pot * 0.8));
         if (r) return r;
       }
       return { type: 'fold' };
@@ -1883,30 +1870,30 @@
         const dry = !wetSuit && !connected;
         const cbScale = Math.max(0, Math.min(1.6, (field.foldR1 - 0.25) * 2.2)); // 按翻牌专属弃牌率缩放持续下注
         if ((dry && rnd() < 0.7 * (0.3 + 0.7 * Math.min(1, cbScale))) || (hasDraw && rnd() < 0.5 * (0.35 + 0.65 * Math.min(1, cbScale)))) {
-          const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.55));
+          const r = tryRaise(curBet + Math.max(e.bigBlind, pot * 0.55));
           if (r) return r;
         }
       }
       /* 造牌在身且被抓风险不低: 倾向于现在就用下注结束战斗 (无摊牌无判定) */
       if (catchP >= 0.3 && field.foldR > 0.5 && oppsN <= 3 && rnd() < 0.5) {
-        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.6));
+        const r = tryRaise(curBet + Math.max(e.bigBlind, pot * 0.6));
         if (r) return r;
       }
       const vt = 0.50 + 0.025 * oppsN + (street === 3 ? 0.03 : 0) - (field.wtsd > 0.42 ? 0.04 : 0) + (street === 2 && field.wtsd > 0.35 ? 0.05 : 0);
       const sizeMul = field.wtsd > 0.45 ? 1.3 : 1; // 对跟注站: 价值下注打得更肥
-      if (eqEff >= vt + 0.15) { const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * (eqEff >= 0.86 ? 1.6 : 0.9) * sizeMul)); if (r) return r; }
-      if (eqEff >= vt) { const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * (street === 3 ? 0.55 : 0.6) * sizeMul)); if (r && rnd() < 0.85) return r; }
+      if (eqEff >= vt + 0.15) { const r = tryRaise(curBet + Math.max(e.bigBlind, pot * (eqEff >= 0.86 ? 1.6 : 0.9) * sizeMul)); if (r) return r; }
+      if (eqEff >= vt) { const r = tryRaise(curBet + Math.max(e.bigBlind, pot * (street === 3 ? 0.55 : 0.6) * sizeMul)); if (r && rnd() < 0.85) return r; }
       if (hasDraw && street < 3 && eqEff >= 0.30 && rnd() < 0.28 * (0.5 + 0.5 * bluffScale)) {
-        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.65)); if (r) return r;
+        const r = tryRaise(curBet + Math.max(e.bigBlind, pot * 0.65)); if (r) return r;
       }
       if (eqEff < 0.32 && (late > 0.6 || oppsN <= 2) && rnd() < 0.10 * bluffScale) {
-        const r = tryRaise(e.currentBet + Math.max(e.bigBlind, pot * 0.55)); if (r) return r;
+        const r = tryRaise(curBet + Math.max(e.bigBlind, pot * 0.55)); if (r) return r;
       }
       return { type: 'check' };
     }
 
     /* ---- 面对下注 ---- */
-    if (street === 0 && e.currentBet <= e.bigBlind) {
+    if (street === 0 && curBet <= e.bigBlind) {
       const fair = 1 / (oppsN + 1);
       const openThresh = fair + (late > 0.6 ? 0.06 : 0.125) - (field.foldR > 0.52 ? 0.035 : 0);
       if (eq >= openThresh + 0.14) { const r = tryRaise(e.bigBlind * 4); if (r) return r; }
@@ -1918,39 +1905,39 @@
     /* 翻前面对加注: 教科书纪律——继续范围必须明显强于赔率, 3bet 只用强权益,
      * 面对 3bet 只用接近坚果的权益 4bet/跟注, 不为已经投入的盲注恋战。
      * 下注者位置修正: 前位加注范围更紧 (继续更严), 后位加注范围更宽 (可剥削) */
-    if (street === 0 && e.currentBet > e.bigBlind) {
+    if (street === 0 && curBet > e.bigBlind) {
       const potOdds0 = call / (pot + call);
-      const lvl = e.currentBet / e.bigBlind;
+      const lvl = curBet / e.bigBlind;
       let bettorLate = 0.5;
-      for (const o of opps) if (o.streetBet === e.currentBet && !o.folded) { bettorLate = lateness(e, o); break; }
+      for (const o of opps) if (o.streetBet === curBet && !o.folded) { bettorLate = lateness(e, o); break; }
       const posAdj = bettorLate < 0.35 ? 0.06 : (bettorLate > 0.65 ? -0.04 : 0);
       if (lvl >= 6.5) {
-        if (eq >= 0.68 + posAdj) { const r = tryRaise(e.currentBet * 2.4); if (r) return r; }
+        if (eq >= 0.68 + posAdj) { const r = tryRaise(curBet * 2.4); if (r) return r; }
         if (eq >= 0.55 + potOdds0 * 0.3 + posAdj) return { type: 'call' };
         return { type: 'fold' };
       }
       let tt = (lvl <= 3.5 && late > 0.55 ? (field.foldR > 0.55 ? 0.54 : 0.565) : 0.60) + posAdj;
       if (bettorLate > 0.65 && p.streetBet > 0 && lvl <= 3.5) tt = Math.min(tt, 0.47); // 盲位再偷: 后位开局者面对 3bet 的弃牌率极高
-      if (eq >= tt) { const r = tryRaise(e.currentBet * 3); if (r) return r; }
+      if (eq >= tt) { const r = tryRaise(curBet * 3); if (r) return r; }
       const need = potOdds0 + 0.09 + (late < 0.4 ? 0.03 : 0) + (late < 0.35 && p.streetBet === 0 ? 0.05 : 0) - (p.streetBet > 0 ? 0.03 : 0) + posAdj;
       if (eq >= need) return { type: 'call' };
       return { type: 'fold' };
     }
     const potOdds = call / (pot + call);
-    const eqBet = eqEff - Math.min(street === 3 ? 0.26 : 0.20, 0.05 + (e.currentBet > pot ? 0.07 : 0) + (call > stack * 0.15 ? 0.04 : 0) + (call > pot * 0.5 ? 0.04 : 0) + (street === 3 ? 0.04 : 0));
-    const raiseWar = e.currentBet > pot;
+    const eqBet = eqEff - Math.min(street === 3 ? 0.26 : 0.20, 0.05 + (curBet > pot ? 0.07 : 0) + (call > stack * 0.15 ? 0.04 : 0) + (call > pot * 0.5 ? 0.04 : 0) + (street === 3 ? 0.04 : 0));
+    const raiseWar = curBet > pot;
     /* 价值加注 (对激进场偶尔用跟注设套, 不把对方吓跑) */
     if (eqBet >= (raiseWar ? 0.86 : 0.74) && rnd() < 0.85) {
       if (!(eqBet >= 0.9 && field.aggR > 0.5 && rnd() < 0.3)) {
-        const r = tryRaise(e.currentBet + Math.max(call, pot * 0.75));
+        const r = tryRaise(curBet + Math.max(call, pot * 0.75));
         if (r) return r;
       } else {
         return { type: 'call' };
       }
     }
-    if (eqBet >= 0.88) { const r = tryRaise(e.currentBet + Math.max(call, pot * 1.2)); if (r) return r; }
+    if (eqBet >= 0.88) { const r = tryRaise(curBet + Math.max(call, pot * 1.2)); if (r) return r; }
     if (!raiseWar && hasDraw && street > 0 && street < 3 && eqBet >= 0.33 && eqBet < 0.62 && rnd() < 0.20 * (0.5 + 0.5 * bluffScale)) {
-      const r = tryRaise(e.currentBet + Math.max(call, pot * 0.6));
+      const r = tryRaise(curBet + Math.max(call, pot * 0.6));
       if (r) return r;
     }
     /* 跟注纪律: 赔率 + SPR + 对手激进度 + 造牌风险, 不为面子跟注 */

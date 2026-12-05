@@ -590,13 +590,13 @@
     paintEmoteIcons($('opponents'));
     if (fx) paintEmoteIcons(fx);
   }
-  /* v1.13 技能流光的技能名集合 (与 casino3d 的类别映射同名同口径, 共 36 个) */
+  /* v1.13 技能流光的技能名集合 (与 casino3d 的类别映射同名同口径, 共 48 个) */
   var AURA_SKILLS = {};
   ['控牌洗牌', '飞牌换底', '魔术换景', '废牌回收', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方',
    '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼', '搓牌变牌', '瞬间换牌', '借刀换牌',
    '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '狗屎运',
    '狙击标记', '枪口逼牌', '杀手直觉', '直觉感应', '以柔克刚', '以静制动', '窃取牌序', '移花接木', '反间之计',
-   '一眼穿心', '赶尽杀绝', '睚眦必报', '狐假虎威', '虚张声势', '抱头鼠窜', '请君入瓮', '反客为主', '暗度陈仓',
+   '一眼穿心', '赶尽杀绝', '睚眦必报', '请君入瓮', '反客为主', '暗度陈仓',
    '烂牌翻身', '小偷小摸', '死皮赖脸', '雾里看花', '真假如梦', '心有灵犀']
     .forEach(function (s) { AURA_SKILLS[s] = 1; });
 
@@ -654,6 +654,8 @@
       if (it.kind === 'listen') return '👂 听声: ' + (names[it.targetId] || '') + ' 一张底牌点数=' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + st;
       if (it.kind === 'markeye') return '🏷 记号: ' + (names[it.targetId] || '') + ' 一张底牌花色=' + ({ s: '♠', h: '♥', d: '♦', c: '♣' }[it.suit] || it.suit) + st;
       if (it.kind === 'peek') return '👁 透视: 下一张公共牌是 ' + it.card + st;
+      if (it.kind === 'shuffle') return '🃏 洗牌: 洗后顶牌是 ' + it.card + st;
+      if (it.kind === 'ferrypath') return '🌉 沉底: 你沉底的牌是 ' + it.card + st;
       if (it.kind === 'prophecy') return '🔮 预言: 你标记的' + (it.pos === 'river' ? '河牌' : '转牌') + '位置的牌是 ' + it.card + '(标记的是这张牌本身)' + st;
       if (it.kind === 'observe') return '👀 观察: ' + (names[it.targetId] || '') + ' 本手已用技能: ' + (it.skills && it.skills.length ? it.skills.map(function (k) { return E.SKILLS[k] ? E.SKILLS[k].name : k; }).join('、') : '暂无') + st;
       if (it.kind === 'eavesdrop') return '👂 耳听八方: 本街弃牌中最大的一张是 ' + it.card + st;
@@ -663,7 +665,7 @@
       if (it.kind === 'killerinstinct') return '🔪 直觉: 本街有人造牌(不知是谁)' + st;
       if (it.kind === 'pierce') return '👁 穿心: ' + (names[it.targetId] || '') + ' 的大牌是 ' + it.card + st;
       if (it.kind === 'peeksneak') return '🤏 小偷小摸: 牌堆顶两张依次是 ' + (it.cards || []).map(function (c) { return c.card; }).join('、') + (it.swapped ? '(已对调顺序)' : '') + st;
-      if (it.kind === 'resonance') return '💞 灵犀: 牌堆里还剩 ' + it.count + ' 张' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + '(前段' + it.seg[0] + '/中段' + it.seg[1] + '/后段' + it.seg[2] + ')' + st;
+      if (it.kind === 'resonance') return '💞 灵犀: 牌堆里还剩 ' + it.count + ' 张' + ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[it.rank] || it.rank) + '(前段' + it.seg[0] + '/中段' + it.seg[1] + '/后段' + it.seg[2] + ')' + (it.nearest != null ? '(最近一张' + (it.nearest === 0 ? '就是堆顶' : '距堆顶' + it.nearest + '张') + ')' : '') + st;
       if (it.kind === 'warning') return '⚠ 预警: ' + (names[it.fromId] || '') + ' 对我使用了「' + E.SKILLS[it.skill].name + '」';
       return '';
     }).join('<br>');
@@ -804,8 +806,6 @@
     }
     if (key === 'pierce') return '目标 ' + tgtSel('p-target') + ' <span class="small">(看穿他两张底牌中点数较高的一张完整牌面, 暗中进行)</span>';
     if (key === 'ruthless') return '目标 ' + tgtSel('p-target') + ' <span class="small">(公开放话: 他本街不能弃牌)</span>';
-    if (key === 'impersonate') return '替身 ' + tgtSel('p-target') + ' <span class="small">(本手内你用技能时, 一切点名都报他; 效果与结算照常, 他不会收到任何提示)</span>';
-    if (key === 'bluffbet') return '<span class="small">本街你的加注在别人眼中显示为两倍(实际筹码不变, 街末揭晓); 本街不加注则落空</span>';
     if (key === 'trap') return '目标 ' + tgtSel('p-target') + ' <span class="small">(暗中设局: 他下一街若发动主动技能, 一张底牌将被当众亮出)</span>';
     if (key === 'ferrypath') return '<span class="small">把牌堆顶一张牌沉到底部(连你自己也不看)</span>';
     if (key === 'scrapflip') return '换掉 ' + slotSel('p-slot') + ' <span class="small">(与弃牌堆随机一张交换, 换来哪张全凭运气; 弃牌堆为空时不可用 — 你看不见弃牌堆)</span>';
@@ -842,7 +842,7 @@
     if (key === 'intuition' || key === 'forceplay') { skill.targetId = v('p-target'); }
     if (key === 'softpower') { skill.targetId = v('p-targetS'); }
     if (key === 'transplant') { skill.slot = +v('p-myslot'); skill.boardIdx = +v('p-board'); }
-    if (key === 'pierce' || key === 'ruthless' || key === 'impersonate' || key === 'trap') { skill.targetId = v('p-target'); }
+    if (key === 'pierce' || key === 'ruthless' || key === 'trap') { skill.targetId = v('p-target'); }
     if (key === 'scrapflip') { skill.slot = +v('p-slot'); }
     if (key === 'peeksneak') { skill.swap = v('p-sneakswap') === '1'; }
     if (key === 'fogview') { skill.targetId = v('p-target'); skill.boardIdx = +v('p-board'); skill.fakeRank = +v('p-fakerank'); skill.fakeSuit = v('p-fakesuit'); }

@@ -117,7 +117,7 @@
     }
   }
   var SKIN = 0xf2c49b;
-  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a, haitang: 0xe23b4e, azhen: 0x3f9e6b, fangzi: 0xd8d3c3, chouxiaochi: 0xf2f0eb, xiaolaba: 0x7a4a21, housaiyin: 0xe8e4da, huagulong: 0x5b7a4a, rumeng: 0x27435f };
+  var ROLE_COLORS = { gaojin: 0xd4af37, axing: 0x8e44ad, xiaodao: 0x16a085, shiyijian: 0x5b3a8e, chenjincheng: 0x8c2f39, qimeng: 0xc0272d, longwu: 0x2b2b30, sanshu: 0xe07b39, dajun: 0x3a4a5a, haitang: 0xe23b4e, azhen: 0x3f9e6b, fangzi: 0xd8d3c3, chouxiaochi: 0xf2f0eb, housaiyin: 0xe8e4da, huagulong: 0x5b7a4a, rumeng: 0x27435f };
   var CHIP_COLORS = [0xd4af37, 0xc0272d, 0x2456a6, 0xe8e6df];
   var GOLD = 0xc9a227;
 
@@ -1173,7 +1173,6 @@
     fangzi: { cloth: 0xd9d2c0, rough: 0.55, metal: 0.02, hair: 0x14100c, hairStyle: 9, accent: '', female: true }, // 川岛芳子: 米白高领 + 贴头短发
     // v1.21 第二批新角色着装 (程序化回退人形; 主路径走 Blender 卡通模型)
     chouxiaochi: { cloth: 0xf2f0eb, rough: 0.5, metal: 0.05, hair: 0x14100c, hairStyle: 7, accent: '' }, // 仇笑痴: 白西装 + 长发披肩 (阴冷)
-    xiaolaba: { cloth: 0x7a4a21, rough: 0.85, metal: 0.0, hair: 0x241a12, hairStyle: 7, accent: '' }, // 小喇叭: 棕色浪人装 + 长发
     housaiyin: { cloth: 0xe8e4da, rough: 0.5, metal: 0.15, hair: 0x101010, hairStyle: 2, accent: '' }, // 侯赛因: 白军装 + 利落短发
     huagulong: { cloth: 0x5b7a4a, rough: 0.9, metal: 0.0, hair: 0x1c130c, hairStyle: 5, accent: '' }, // 化骨龙: 市井旧装 + 乱发
     rumeng: { cloth: 0x27435f, rough: 0.45, metal: 0.05, hair: 0x120e0c, hairStyle: 3, accent: '', female: true } // 如梦: 深蓝旗袍 + 上海滩波浪发
@@ -1386,7 +1385,9 @@
     }).then(function () {
       if (!window.MODELS_DATA || !THREE.GLTFLoader) throw new Error('models data missing');
       var loader = new THREE.GLTFLoader();
-      var keys = Object.keys(window.MODELS_DATA);
+      // v1.23: 萧方方已整人删除 — 其 GLB 仍在 models-data 分包字节里 (分包与上一版逐字节
+      // 相同, 不为摘除重打包), 在此从注册表过滤, 永不实例化、永不加载为模板。
+      var keys = Object.keys(window.MODELS_DATA).filter(function (k) { return k !== 'xiaolaba'; });
       var done = 0;
       keys.forEach(function (key) {
         try {
@@ -2373,6 +2374,7 @@
     grp.add(signGrp);
     addCollider(pos.x + signGrp.position.x, pos.z + signGrp.position.z, 0.34); // 立牌不可穿
     // v3: 每座位前的筹码架; 线三精修: 三枚平铺示意筹码 -> 三摞筹码塔 (高 2/4/3 错落, 与对局中的下注筹码塔同语言) + 托盘加两道分隔棱
+    var rackGrps = []; // Komorebi 接入后需隐藏的本桌程序化道具收集 (牌堆/牌靴/弃牌盒/荷官托/座位筹码架)
     var stackChipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 10); // 10 段够圆 (筹码直径 11cm, 近景也不显棱), 省约 1/5 塔面数
     var stackChipGeoLo = new THREE.CylinderGeometry(0.055, 0.055, 0.02, 6); // 线三第四轮: 远桌筹码塔降到 6 段 (塔是远桌第二大静态项)
     for (var rk = 0; rk < t.seats; rk++) {
@@ -2399,6 +2401,7 @@
           rack.add(schip);
         }
       }
+      rackGrps.push(rack);
       grp.add(rack);
     }
     // v1.6: 桌名牌盲注也按 BB 显示, 与全站统一走引擎的 formatBB (casino3d 不另拼格式)
@@ -2413,6 +2416,7 @@
     tables[t.id] = {
       group: grp, dealer: dealer, center: pos.clone(), seats: seats, chairs: chairs, title: title, R: R,
       deckMesh: deckMesh, cfg: t,
+      builtProps: [deckMesh, shoeGrp, trayGrp, dTray].concat(rackGrps), // Komorebi 接入成功后隐藏 (接入失败保持原样)
       rt: {
         figGroup: null, figKey: '', figs: [], actorSlot: -1, cardMeshes: {}, chipGroup: null,
         handIndex: -1, boardCount: 0, potShown: -1, mySlot: -1,
@@ -2594,7 +2598,8 @@
       return rt.cardMeshes[key];
     }
     // 底牌
-    view.players.forEach(function (p, slot) {
+    if (rt.km && rt.km.ready) kmSyncCards(tb, view, myId, newHand, handUp);
+    else view.players.forEach(function (p, slot) {
       for (var idx = 0; idx < 2; idx++) {
         var key = 'hole' + slot + '_' + idx;
         var mesh = getMesh(key);
@@ -2641,8 +2646,11 @@
       } else if (!isFlying(bm)) bm.position.copy(bt);
     }
     if (view.board.length > rt.boardCount) rt.boardCount = view.board.length;
+    // (Komorebi 牌路: 上方 if/else 已分流, kmSyncCards 自维护 rt.boardCount)
 
     /* --- 底池筹码 (v1.13: 整齐高塔码放 — 单色成塔, 塔阵绕底池位环列, 高度随金额) --- */
+    if (rt.km && rt.km.ready) kmSyncChips(tb, view);
+    else {
     if (view.pot !== rt.potShown) {
       rt.potShown = view.pot;
       if (rt.chipGroup) { scene.remove(rt.chipGroup); rt.chipGroup = null; }
@@ -2693,6 +2701,7 @@
       rt.betGroups[slot] = g;
       scene.add(g);
     });
+    } // Komorebi 筹码路分支结束
   }
 
   /* ---------------- v1.13 技能能量流光 (fxAura) ----------------
@@ -2704,9 +2713,9 @@
   [['deck', '控牌洗牌', '飞牌换底', '魔术换景', '废牌回收', '暗度陈仓', '小偷小摸'],
    ['info', '听声辨点', '透视眼', '预言标记', '记号眼', '观察入微', '耳听八方', '狙击标记', '直觉感应', '窃取牌序', '一眼穿心', '心有灵犀'],
    ['disrupt', '梦境干扰', '飞针封穴', '死亡凝视', '催眠术', '发功蒙眼', '枪口逼牌', '以柔克刚', '赶尽杀绝', '请君入瓮', '雾里看花'],
-   ['self', '搓牌变牌', '狐假虎威', '虚张声势'],
+   ['self', '搓牌变牌'],
    ['manip', '瞬间换牌', '借刀换牌', '移花接木', '烂牌翻身'],
-   ['defense', '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '以静制动', '反间之计', '睚眦必报', '抱头鼠窜', '反客为主', '死皮赖脸', '真假如梦'],
+   ['defense', '千术预警', '意念对抗', '暗中反制', '障眼遁术', '将计就计', '替身娃娃', '以身挡牌', '功力护罩', '以静制动', '反间之计', '睚眦必报', '反客为主', '死皮赖脸', '真假如梦'],
    ['passive', '狗屎运', '杀手直觉']].forEach(function (row) { for (var i = 1; i < row.length; i++) SKILL_FX[row[i]] = row[0]; });
   var AURA_COLORS = { deck: 0x2fe8b0, info: 0x59b7ff, disrupt: 0xb78cff, self: 0xffcf4d, manip: 0xff5f7a, defense: 0x9fd8ff, passive: 0xffa14d };
   var _auraRingGeoA = null, _auraRingGeoB = null;
@@ -2956,6 +2965,362 @@
   }
 
   /* ---------------- 大厅 ---------------- */
+  /* ================= Komorebi 荷官道具接入通道 =================
+   * 数据通道 (v1.23 起): 推送通道只能传文本, GLB 以 base64 文本打包在 js/komorebi-data.js
+   * (window.KOMOREBI_GLB_B64, 与人物模型 models-data.js 同先例), 运行时解码 parse, 不再 fetch .glb 文件。
+   * 换版约定 (后续替换新版场景时: 覆盖 assets/komorebi/Komorebi_Dealer_Props.glb 后重跑
+   * `node tools/pack_komorebi.js` 重新打包, 命名/分组不变即可):
+   * - Komorebi_Dealer_Props.glb: 根节点 T01_ROOT/T02_ROOT/T03_ROOT (按座位数从大到小依次分给游戏桌);
+   *   子节点命名 T<nn>_CARD_<CODE> (CODE=点数+花色, 如 AS/KH/TD/2C, 10 记 T)、T<nn>_CHIP_<序号>、
+   *   T<nn>_ANCHOR_<名> (TABLE_CENTER/DECK/BOARD_01..05/BET_<座>/SEAT_<座>_CARD_<1|2>/POT/...)、
+   *   T<nn>_DEALER_BUTTON / T<nn>_ALL_IN_BUTTON / T<nn>_CUT_CARD; 坐标单位米, 保持每件独立节点不合并。
+   * - 牌的本地 +Y 面为正面、-Y 为背面 (图集 UV 约定, 已实测); 筹码面额由其材质名
+   *   'KMR / pressed composite <面额>' 标识; 锚点以 GLB 内节点为准 (Layout.json 仅作对照文档)。
+   * 接入策略: 以 TABLE_CENTER 对齐游戏桌心、荷官侧 (-X) 旋向游戏桌荷官侧 (-Z)、按布局半径缩放贴合圆台面;
+   * 游戏桌自带的牌堆/牌靴/弃牌盒/荷官托/座位筹码架在接入成功后隐藏, 接入失败则保持程序化原样。
+   * 对局寻址: 底牌/公共牌/注码全部走锚点 (SEAT_x_CARD_y / BOARD_x / BET_x / POT / DECK),
+   * 牌面身份只来自引擎过滤视图 (暗牌随机借一张闲置牌只示牌背, 亮牌时按 CODE 精确取牌)。
+   * 性能: 静态摆台筹码 (全场 659 枚) 以 InstancedMesh 呈现 (外观/贴图不变), 只有进入对局的筹码
+   * 才切换为独立节点供 flyTo 寻址; 牌保留独立节点 (156 张, 发牌动画需要)。 */
+  var kmState = 'idle'; // idle | loading | ready | failed
+  var kmTemplates = []; // 解析后的 Komorebi 桌模板 (未摆放)
+  // GLB 数据源: js/komorebi-data.js 的 window.KOMOREBI_GLB_B64 (见上方数据通道说明)
+
+  function kmPad2(n) { return (n < 10 ? '0' : '') + n; }
+  function kmCardCode(card) { // 引擎牌 {rank:2..14, suit:'s|h|d|c'} -> Komorebi CODE (如 AS/TD)
+    if (!card) return null;
+    var r = { 14: 'A', 13: 'K', 12: 'Q', 11: 'J', 10: 'T' }[card.rank] || String(card.rank);
+    return r + String(card.suit || '').toUpperCase();
+  }
+  function kmHomeOf(o) { return { parent: o.parent, p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() }; }
+  function kmRestoreHome(rec) {
+    if (rec.home.parent) rec.home.parent.add(rec.node);
+    rec.node.position.copy(rec.home.p); rec.node.quaternion.copy(rec.home.q); rec.node.scale.copy(rec.home.s);
+  }
+  function kmDenomOf(node) { // 筹码面额: 遍历其网格材质名 'pressed composite <n>'
+    var denom = 0;
+    node.traverse(function (o) {
+      if (denom || !o.material) return;
+      (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (mm) {
+        var m = /composite\s+(\d+)/.exec(mm.name || '');
+        if (m) denom = parseInt(m[1], 10);
+      });
+    });
+    return denom;
+  }
+  function kmClassify(root) { // 解析一张 Komorebi 桌 (根节点 T0x_ROOT): 牌/筹码/锚点登记, 全部为根的直接子节点
+    var tpl = { kmId: root.name.replace(/_ROOT$/, ''), inner: root, cards: {}, cardList: [], chips: [], anchors: {}, seats: 0 };
+    var seatSet = {};
+    root.children.slice().forEach(function (o) {
+      var nm = o.name || '', m;
+      if ((m = nm.match(/_CARD_([A-Z0-9]{2})$/))) {
+        var crec = { node: o, code: m[1], home: kmHomeOf(o), state: 'home' };
+        tpl.cards[m[1]] = crec; tpl.cardList.push(crec);
+        o.traverse(function (x) { if (x.isMesh) { x.castShadow = true; x.receiveShadow = true; } });
+      } else if (/_CHIP_\d+$/.test(nm)) {
+        tpl.chips.push({ node: o, denom: kmDenomOf(o), home: kmHomeOf(o), state: 'home', instRefs: [] });
+        o.traverse(function (x) { if (x.isMesh) { x.castShadow = true; x.receiveShadow = true; } });
+      } else if ((m = nm.match(/_ANCHOR_(.+)$/))) {
+        tpl.anchors[m[1]] = o;
+        var sm = m[1].match(/^SEAT_(\d+)$/);
+        if (sm) seatSet[sm[1]] = true;
+      }
+    });
+    tpl.seats = Object.keys(seatSet).length;
+    return tpl;
+  }
+  function kmMeshSlots(node) { // 筹码节点的渲染槽: [{geometry, material, mesh}] (多 primitive 时 loader 给出 Group 子网格)
+    var slots = [];
+    if (node.isMesh) {
+      if (Array.isArray(node.material)) slots.push({ unsupported: true });
+      else slots.push({ geometry: node.geometry, material: node.material, mesh: node });
+    } else {
+      node.children.forEach(function (ch) {
+        if (ch.isMesh && !Array.isArray(ch.material)) slots.push({ geometry: ch.geometry, material: ch.material, mesh: ch });
+        else if (ch.isMesh) slots.push({ unsupported: true });
+      });
+    }
+    return slots;
+  }
+  var KM_ZERO_M = null;
+  function kmBuildChipInstances(inst) { // 静态筹码实例化: 按 (面额,几何,材质) 分组, 实例矩阵为相对桌根的节点矩阵
+    var root = inst.inner;
+    root.updateWorldMatrix(true, true);
+    var inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    var groups = {};
+    inst.chips.forEach(function (chip) {
+      kmMeshSlots(chip.node).forEach(function (sl) {
+        if (sl.unsupported) { inst.instUnsupported = true; return; }
+        var rel = new THREE.Matrix4().multiplyMatrices(inv, sl.mesh.matrixWorld);
+        var key = chip.denom + '|' + sl.geometry.uuid + '|' + (sl.material ? sl.material.uuid : '');
+        var g = groups[key] || (groups[key] = { geo: sl.geometry, mat: sl.material, list: [] });
+        g.list.push({ chip: chip, matrix: rel });
+      });
+    });
+    if (inst.instUnsupported) return; // 材质数组形态无法实例化: 保留独立节点 (外观优先, 仅大厅 draw call 偏高)
+    if (!KM_ZERO_M) KM_ZERO_M = new THREE.Matrix4().makeScale(0, 0, 0);
+    Object.keys(groups).forEach(function (key) {
+      var g = groups[key];
+      var im = new THREE.InstancedMesh(g.geo, g.mat, g.list.length);
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      g.list.forEach(function (it, ix) { im.setMatrixAt(ix, it.matrix); it.chip.instRefs.push({ imesh: im, index: ix, matrix: it.matrix }); });
+      im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false;
+      root.add(im); inst.instMeshes.push(im);
+    });
+    inst.chips.forEach(function (chip) { chip.node.visible = false; chip.state = 'inst'; });
+  }
+  function kmChipTake(inst) { // 从摆台池取一枚筹码进对局 (实例置零 + 节点转场景寻址)
+    var n = inst.chips.length;
+    for (var i = 0; i < n; i++) {
+      var chip = inst.chips[(inst.chipCursor + i) % n];
+      if (chip.state !== 'inst' && chip.state !== 'home') continue;
+      inst.chipCursor = (inst.chipCursor + i + 1) % n;
+      if (chip.state === 'inst') chip.instRefs.forEach(function (r) { r.imesh.setMatrixAt(r.index, KM_ZERO_M); r.imesh.instanceMatrix.needsUpdate = true; });
+      chip.state = 'play';
+      scene.attach(chip.node);
+      chip.node.visible = true;
+      return chip;
+    }
+    return null;
+  }
+  function kmChipFree(inst, chip) {
+    if (!chip || chip.state !== 'play') return;
+    kmRestoreHome(chip);
+    if (chip.instRefs.length) {
+      chip.instRefs.forEach(function (r) { r.imesh.setMatrixAt(r.index, r.matrix); r.imesh.instanceMatrix.needsUpdate = true; });
+      chip.node.visible = false; chip.state = 'inst';
+    } else chip.state = 'home';
+  }
+  function kmCardTake(inst, code) { // 取牌: 指定 CODE 精确取, 否则任取一张闲置牌 (只作暗牌/牌背用)
+    var rec = null;
+    if (code) { var want = inst.cards[code]; if (want && want.state === 'home') rec = want; }
+    if (!rec) for (var i = 0; i < inst.cardList.length; i++) if (inst.cardList[i].state === 'home') { rec = inst.cardList[i]; break; }
+    if (!rec) return null;
+    rec.state = 'play';
+    scene.attach(rec.node);
+    rec.node.visible = true;
+    return rec;
+  }
+  function kmCardFree(inst, rec) {
+    if (!rec || rec.state !== 'play') return;
+    kmRestoreHome(rec);
+    rec.node.visible = true;
+    rec.state = 'home';
+  }
+  function kmEnsureCard(inst, assign, key, code) { // 保证 key 占有一张合适的牌: 身份已知时必须是本尊 (被暗牌借走则夺回)
+    var cur = assign[key];
+    if (cur && (code === null || cur.code === code)) return cur;
+    if (cur) { kmCardFree(inst, cur); delete assign[key]; }
+    var rec = null;
+    if (code) {
+      var want = inst.cards[code];
+      if (want && want.state === 'play') {
+        Object.keys(assign).forEach(function (k) { if (assign[k] === want) { kmCardFree(inst, want); delete assign[k]; } });
+      }
+      rec = kmCardTake(inst, code);
+    }
+    if (!rec) rec = kmCardTake(inst, null);
+    if (rec) assign[key] = rec;
+    return rec;
+  }
+  var _kmV = null, _kmQ = null;
+  function kmAnchorPos(inst, name) {
+    var a = inst.anchors[name]; if (!a) return null;
+    if (!_kmV) _kmV = new THREE.Vector3();
+    return a.getWorldPosition(new THREE.Vector3());
+  }
+  function kmAnchorYaw(inst, name) { // 锚点世界朝向的偏航角 (锚点只有 yaw)
+    var a = inst.anchors[name]; if (!a) return 0;
+    if (!_kmQ) _kmQ = new THREE.Quaternion();
+    a.getWorldQuaternion(_kmQ);
+    var dir = new THREE.Vector3(0, 0, 1).applyQuaternion(_kmQ);
+    return Math.atan2(dir.x, dir.z);
+  }
+  function kmPlaceCard(inst, rec, anchorName, faceUp, flyDelay, tb) {
+    var pos = kmAnchorPos(inst, anchorName);
+    if (!pos) { rec.node.visible = false; return; }
+    var yaw = kmAnchorYaw(inst, anchorName);
+    if (flyDelay !== null && flyDelay !== undefined && !isFlying(rec.node)) {
+      var from = kmAnchorPos(inst, 'DECK') || pos;
+      flyTo(rec.node, from, pos, flyDelay, 0.5);
+      if (tb) tb.dealer.dealT = 0.55;
+    } else if (!isFlying(rec.node)) rec.node.position.copy(pos);
+    rec.node.quaternion.setFromEuler(new THREE.Euler(faceUp ? 0 : Math.PI, yaw, 0, 'YXZ'));
+    rec.node.visible = true;
+  }
+  function kmSyncCards(tb, view, myId, newHand, handUp) {
+    var rt = tb.rt, inst = rt.km;
+    if (!rt.kmAssign) rt.kmAssign = {};
+    var assign = rt.kmAssign;
+    if (newHand) { Object.keys(assign).forEach(function (k) { kmCardFree(inst, assign[k]); }); rt.kmAssign = assign = {}; }
+    view.players.forEach(function (p, slot) {
+      for (var idx = 0; idx < 2; idx++) {
+        var key = 'hole' + slot + '_' + idx;
+        var revealed = p.hole && p.hole[idx];
+        var mine = p.id === myId;
+        var myCard = mine && view.me && view.me.hole ? view.me.hole[idx] : null;
+        if (myCard && myCard.masked) myCard = null; // 发功蒙眼: 本人被遮蔽的底牌在 3D 同步只示牌背
+        var show = p.holeCount > idx && (!p.folded || revealed || mine);
+        if (!show) { if (assign[key]) { kmCardFree(inst, assign[key]); delete assign[key]; } continue; }
+        if (mine && handUp) { if (assign[key]) assign[key].node.visible = false; continue; } // 前景手举牌时桌面本人底牌让位
+        var known = revealed || myCard;
+        var rec = kmEnsureCard(inst, assign, key, known ? kmCardCode(known) : null);
+        if (!rec) continue;
+        var anchor = 'SEAT_' + kmPad2(slot + 1) + '_CARD_' + kmPad2(idx + 1);
+        if ((slot + 1) > inst.seats || !inst.anchors[anchor]) { // 锚点不够: 回退游戏圆桌坐标 (牌仍用 Komorebi 实体)
+          var tp = holePos(tb, slot, idx);
+          if (newHand && !isFlying(rec.node)) { flyTo(rec.node, kmAnchorPos(inst, 'DECK') || tp, tp, (idx * view.players.length + slot) * 0.13, 0.5); tb.dealer.dealT = 0.55; }
+          else if (!isFlying(rec.node)) rec.node.position.copy(tp);
+          rec.node.quaternion.setFromEuler(new THREE.Euler(known ? 0 : Math.PI, holeRotY(tb.cfg.seats, slot), 0, 'YXZ'));
+          rec.node.visible = true;
+        } else {
+          kmPlaceCard(inst, rec, anchor, !!known, newHand ? (idx * view.players.length + slot) * 0.13 : null, tb);
+        }
+      }
+    });
+    for (var k = 0; k < 5; k++) {
+      var bkey = 'board' + k;
+      if (k >= view.board.length) { if (assign[bkey]) { kmCardFree(inst, assign[bkey]); delete assign[bkey]; } continue; }
+      var brec = kmEnsureCard(inst, assign, bkey, kmCardCode(view.board[k]));
+      if (!brec) continue;
+      kmPlaceCard(inst, brec, 'BOARD_' + kmPad2(k + 1), true, (k >= rt.boardCount && !isFlying(brec.node)) ? (k - rt.boardCount) * 0.15 : null, tb);
+    }
+    if (view.board.length > rt.boardCount) rt.boardCount = view.board.length;
+  }
+  function kmChipTowers(inst, base, total) { // 与程序化版同口径码塔 (单色成塔改按池取牌, 塔阵绕基点环列)
+    var out = [];
+    var towers = Math.min(6, Math.ceil(total / 13));
+    var step = 0.0036 * inst.scale;
+    for (var s = 0; s < towers; s++) {
+      var h = Math.floor(total / towers) + (s < total % towers ? 1 : 0);
+      var ta = towers === 1 ? 0 : (s / towers) * Math.PI * 2 + 0.5;
+      var tx = towers === 1 ? base.x : base.x + Math.cos(ta) * 0.055 * inst.scale;
+      var tz = towers === 1 ? base.z : base.z + Math.sin(ta) * 0.045 * inst.scale;
+      for (var j = 0; j < h && j < 15; j++) {
+        var chip = kmChipTake(inst);
+        if (!chip) return out;
+        chip.node.position.set(tx, base.y + 0.002 + j * step, tz);
+        chip.node.quaternion.identity();
+        out.push(chip);
+      }
+    }
+    return out;
+  }
+  function kmSyncChips(tb, view) {
+    var rt = tb.rt, inst = rt.km;
+    if (view.pot !== inst.potShown) {
+      inst.potShown = view.pot;
+      inst.potChips.forEach(function (c) { kmChipFree(inst, c); });
+      inst.potChips = [];
+      if (view.pot > 0) {
+        var total = Math.min(60, Math.max(2, Math.round(view.pot / 22)));
+        inst.potChips = kmChipTowers(inst, kmAnchorPos(inst, 'POT') || potPos(tb), total);
+      }
+    }
+    view.players.forEach(function (p, slot) {
+      var bet = (!p.folded && p.streetBet) ? p.streetBet : 0;
+      if (inst.betShown[slot] === bet) return;
+      inst.betShown[slot] = bet;
+      (inst.betChips[slot] || []).forEach(function (c) { kmChipFree(inst, c); });
+      inst.betChips[slot] = [];
+      if (bet <= 0) return;
+      var cnt = Math.min(18, Math.max(1, Math.round(bet / 25)));
+      var base = kmAnchorPos(inst, 'BET_' + kmPad2(slot + 1));
+      if (!base) {
+        var ba = seatAngle(tb.cfg.seats, slot);
+        base = new THREE.Vector3(tb.center.x + Math.cos(ba) * (tb.R - 0.34), 1.05, tb.center.z + Math.sin(ba) * (tb.R - 0.34));
+      }
+      inst.betChips[slot] = kmChipTowers(inst, base, cnt);
+    });
+  }
+  function kmResetTable(tb) { // 离桌/重置: 对局中的牌与筹码全部归位摆台
+    var rt = tb.rt, inst = rt.km;
+    if (!inst) return;
+    if (rt.kmAssign) { Object.keys(rt.kmAssign).forEach(function (k) { kmCardFree(inst, rt.kmAssign[k]); }); rt.kmAssign = {}; }
+    inst.potChips.forEach(function (c) { kmChipFree(inst, c); }); inst.potChips = [];
+    Object.keys(inst.betChips).forEach(function (k) { (inst.betChips[k] || []).forEach(function (c) { kmChipFree(inst, c); }); });
+    inst.betChips = {}; inst.potShown = -1; inst.betShown = {};
+  }
+  function kmInstantiate(tb, tpl) {
+    var inst = {
+      kmId: tpl.kmId, seats: tpl.seats, scale: 1, ready: false,
+      cards: tpl.cards, cardList: tpl.cardList, chips: tpl.chips, anchors: tpl.anchors,
+      instMeshes: [], instUnsupported: false, chipCursor: 0,
+      potShown: -1, betShown: {}, potChips: [], betChips: {}
+    };
+    var cNode = tpl.anchors['TABLE_CENTER'];
+    var cPos = cNode ? cNode.position : new THREE.Vector3();
+    var rKm = 1.2; // 布局半径: placement 锚点 (不含座位站位/荷官位) 到桌心的最大水平距离
+    Object.keys(tpl.anchors).forEach(function (nm) {
+      if (nm === 'DEALER_STAND' || nm === 'DEALER_REACH') return;
+      if (/^SEAT_\d+$/.test(nm)) return;
+      var p = tpl.anchors[nm].position;
+      var d = Math.sqrt((p.x - cPos.x) * (p.x - cPos.x) + (p.z - cPos.z) * (p.z - cPos.z));
+      if (d > rKm) rKm = d;
+    });
+    var s = (tb.R * 0.97) / rKm;
+    inst.scale = s;
+    var wrap = new THREE.Group();
+    wrap.position.set(tb.center.x, 1.045, tb.center.z); // Komorebi 桌面高 (锚点 y≈0.9746) 对齐游戏台面 (y≈1.04)
+    wrap.rotation.y = -Math.PI / 2; // Komorebi 荷官侧 (-X) -> 游戏荷官侧 (-Z)
+    wrap.scale.setScalar(s);
+    tpl.inner.position.copy(cPos).negate(); // GLB 子节点为作者房间坐标 (根节点无变换): 先把布局平移到以桌心为原点, 再由 wrap 缩放/旋转/落位
+    wrap.add(tpl.inner);
+    wrap.traverse(function (o) { o.userData.tableId = tb.cfg.id; });
+    scene.add(wrap);
+    inst.wrapper = wrap; inst.inner = tpl.inner;
+    scene.updateMatrixWorld(true);
+    kmBuildChipInstances(inst);
+    inst.ready = true;
+    return inst;
+  }
+  function kmAttachAll() {
+    var gts = Object.keys(tables).map(function (id) { return tables[id]; })
+      .sort(function (a, b) { return b.cfg.seats - a.cfg.seats; });
+    var kms = kmTemplates.slice().sort(function (a, b) { return b.seats - a.seats; });
+    gts.forEach(function (tb, i) {
+      var tpl = kms[i]; if (!tpl || tb.rt.km) return;
+      tb.rt.km = kmInstantiate(tb, tpl);
+      if (tb.builtProps) tb.builtProps.forEach(function (p) { p.visible = false; });
+      // 清掉程序化路径可能已生成的对局牌/筹码, 下一次 syncTable 全量走 KM 路径重建
+      Object.keys(tb.rt.cardMeshes).forEach(function (k) { tb.rt.cardMeshes[k].visible = false; });
+      if (tb.rt.chipGroup) { scene.remove(tb.rt.chipGroup); tb.rt.chipGroup = null; }
+      if (tb.rt.betGroups) Object.keys(tb.rt.betGroups).forEach(function (k) {
+        if (tb.rt.betGroups[k]) { scene.remove(tb.rt.betGroups[k]); tb.rt.betGroups[k] = null; }
+      });
+      tb.rt.handIndex = -1; tb.rt.boardCount = 0; tb.rt.potShown = -1; tb.rt.betShown = {};
+      kmResetTable(tb); // Komorebi: 对局牌/筹码归位摆台 (未接入时为空操作)
+    });
+  }
+  function initKomorebi() {
+    if (kmState !== 'idle') return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') { kmState = 'failed'; return; } // 无 DOM 的桩环境不加载; 数据缺失会自然失败并回退程序化道具
+    kmState = 'loading';
+    loadScriptTag('js/gltf-loader.js').then(function () {
+      return loadScriptTag('js/komorebi-data.js');
+    }).then(function () {
+      if (!window.KOMOREBI_GLB_B64 || !THREE.GLTFLoader) throw new Error('komorebi data missing');
+      return new Promise(function (res, rej) { new THREE.GLTFLoader().parse(b64ToArrayBuffer(window.KOMOREBI_GLB_B64), '', res, rej); });
+    }).then(function (gltf) {
+      try { // 贴图各向异性与人物模型同口径
+        gltf.scene.traverse(function (o) {
+          if (!o.material) return;
+          (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (mm) {
+            ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach(function (k) {
+              if (mm[k]) mm[k].anisotropy = Math.min(maxAniso(), 8);
+            });
+          });
+        });
+      } catch (e) {}
+      gltf.scene.children.slice().forEach(function (root) {
+        if (/_ROOT$/.test(root.name || '')) kmTemplates.push(kmClassify(root));
+      });
+      if (!kmTemplates.length) throw new Error('no Komorebi tables');
+      kmAttachAll();
+      kmState = 'ready';
+    }).catch(function (e) { kmState = 'failed'; if (window.console) console.warn('[Komorebi] 接入失败, 保持程序化道具:', e && (e.stack || e.message) || e); });
+  }
+
   function buildEnvScene() { // v3: 程序环境图场景 (暖顶光面 + 橙侧光 + 红地反光), 经 PMREM 供全场 PBR 反射
     var es = new THREE.Scene();
     es.background = new THREE.Color(0x0b0605);
@@ -3190,6 +3555,7 @@
     applyQuality(); // v3: 画质档落地 (像素比/阴影)
     animate();
     initModels(); // Blender 模型异步加载 (就绪后自动换装, 失败保持程序化人物)
+    initKomorebi(); // Komorebi 荷官道具异步加载 (就绪后换装三桌牌/筹码, 失败保持程序化道具)
     initPostFx(); // v3: 辉光后期异步加载 (就绪且档位允许时在 animate 里接管渲染)
   }
   function resize() {
@@ -3483,6 +3849,12 @@
       figRoles: tb && tb.rt.figs ? tb.rt.figs.map(function (f) { return f.userData.role; }) : [], // v1.8: 当前桌化身角色列表 (冒烟断言用)
       // v1.13 新增观测项: 三角面数 (桩环境无 renderer.info 时为 null) / 前景手举起量 / 围观者与流光计数
       triangles: (renderer && renderer.info && renderer.info.render) ? renderer.info.render.triangles : null,
+      drawCalls: (renderer && renderer.info && renderer.info.render) ? renderer.info.render.calls : null,
+      kmState: kmState,
+      kmTables: Object.keys(tables).filter(function (id) { return tables[id].rt.km; }).map(function (id) {
+        var inst = tables[id].rt.km;
+        return { id: id, km: inst.kmId, seats: inst.seats, scale: +inst.scale.toFixed(2), instMeshes: inst.instMeshes.length, instUnsupported: !!inst.instUnsupported };
+      }),
       handLift: +fpHandState.lift.toFixed(3), handTarget: fpHandState.target,
       crowd: crowdFigs.length, auras: auras.length,
       // 建模管线观测项: 碰撞体数量 / 化身逻辑位置 (碰撞验证) / 模型加载状态与模板数
