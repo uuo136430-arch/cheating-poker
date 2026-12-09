@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>摊牌 · 3D 千术德州 v1.24-perf</title>
+<meta name="theme-color" content="#101418">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="摊牌">
+<link rel="manifest" href="../manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23101418'/%3E%3Crect x='1.5' y='1.5' width='97' height='97' rx='21' fill='none' stroke='%23c9a227' stroke-width='3'/%3E%3Ctext x='50' y='72' font-size='58' text-anchor='middle' fill='%23f5d76e'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23101418'/%3E%3Ctext x='50' y='72' font-size='58' text-anchor='middle' fill='%23f5d76e'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="../css/style.css?v=124">
+</head>
+<body>
+<header id="topbar">
+  <div class="logo">🃏 摊牌 · 3D 千术德州 <span class="verTag">v1.24-perf</span></div>
+  <div class="userbox">
+    <label>昵称 <input id="nickname" type="text" maxlength="10" placeholder="输入昵称" value="玩家"></label>
+    <span id="connStatus" class="conn">单人模式</span>
+  </div>
+</header>
+
+<!-- ============ 大厅 ============ -->
+<section id="lobbyView">
+  <div id="casinoWrap">
+    <canvas id="casinoCanvas"></canvas>
+    <div id="casinoFallback" class="hidden">
+      <div class="fallbackScene">
+        <div class="fbTable" data-table="t2">双人桌</div>
+        <div class="fbTable" data-table="t3">3 人桌</div>
+        <div class="fbTable" data-table="t6">6 人桌</div>
+      </div>
+      <p class="hint" id="fallbackReason">3D 未加载,已切换 2.5D 牌桌视图(不影响对局)</p>
+    </div>
+    <div id="lobbyHint" class="hintBar">第一人称:点牌桌走过去入座,或点下方桌单 · 触屏:左下摇杆移动 / 拖动屏幕环视 · 桌面:WASD 移动 / 鼠标拖动环视</div>
+    <div id="joystick" aria-hidden="true">
+      <div id="joyBase"><div id="joyKnob"></div></div>
+      <div class="joyHint">拖动移动</div>
+    </div>
+  </div>
+
+  <div id="netPanel" class="panel">
+    <h3>联机(房主制 · PeerJS)</h3>
+    <div class="row">
+      <span>创建房间: 在下方任意牌桌点「联机开桌(房主)」→ 选座位与角色 → 房间码会显示在这里:</span>
+      <span id="roomCodeBox" class="roomCode hidden">房间码: <b id="roomCode"></b>(把码发给朋友)</span>
+    </div>
+    <div class="row">
+      <label>加入房间: <input id="joinCode" type="text" placeholder="输入朋友给的房间码" maxlength="8"></label>
+      <button id="btnJoinRoom">加入房间</button>
+      <span id="joinStatus"></span>
+    </div>
+    <div class="row small">联机说明: 房主保持页面打开;朋友打开本页面输入房间码,选择房主的牌桌空座位入座;房主点「开始对局」即可开打。房主端权威结算,每位玩家只收到自己的私有视图。</div>
+  </div>
+
+  <div id="tableList"></div>
+
+  <!-- 选座/选角色面板 -->
+  <div id="sitPanel" class="panel hidden">
+    <h3 id="sitTitle">入座</h3>
+    <div class="row"><span>选择座位:</span><span id="seatPicker"></span></div>
+    <div class="row"><span>选择角色(入座后锁定,换角色先离桌):</span></div>
+    <div class="row small">技能规则: 每个技能每手最多使用 1 次;防御技能在某一街预置即算本手已使用,后续街道不能再预置。</div>
+    <div id="rolePicker" class="rolePicker"></div>
+    <div class="row">
+      <button id="btnConfirmSit" class="primary">确认入座</button>
+      <button id="btnCancelSit">取消</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 牌桌 ============ -->
+<section id="tableView" class="hidden">
+  <div id="tableTop" class="panel">
+    <button id="btnLeave">← 离桌(回大厅)</button>
+    <span id="tableInfo"></span>
+    <span id="hostControls" class="hidden">
+      <label><input type="checkbox" id="chkAIFill" checked> AI 补位</label>
+      <button id="btnStartHand" class="primary">开始对局 / 下一手</button>
+    </span>
+    <span id="waitInfo"></span>
+  </div>
+
+  <div id="felt">
+    <div id="dealerBar"></div>
+    <div id="opponents"></div>
+    <div id="boardArea">
+      <div id="boardCards" class="cards"></div>
+      <div id="potInfo"></div>
+      <div id="streetInfo"></div>
+    </div>
+    <div id="resultBanner" class="hidden"></div>
+    <div id="myArea">
+      <div id="myEmoteFx" class="hidden"></div>
+      <div id="myCards" class="cards big"></div>
+      <div id="myInfo"></div>
+    </div>
+  </div>
+
+  <div id="emoteBar" class="panel"></div>
+
+  <div id="actionPanels">
+    <div id="phasePanel" class="panel"></div>
+    <div id="intelPanel" class="panel">
+      <h4>我的情报</h4>
+      <div id="intelList" class="small">暂无情报</div>
+    </div>
+    <div id="logPanel" class="panel">
+      <h4>对局日志</h4>
+      <div id="logList"></div>
+    </div>
+  </div>
+</section>
+
+<div id="debugBadge" class="hidden"></div>
+<footer>虚拟筹码娱乐 · 无真钱 · 角色为原创致敬形象</footer>
+
+<script src="../js/three.min.js?v=124"></script>
+<script src="js/ktx2-loader.js?v=124"></script>
+<script src="js/basis-wasm-data.js?v=124"></script>
+<script src="js/basis-js-data.js?v=124"></script>
+<script src="../js/peerjs.min.js?v=124"></script>
+<script src="../js/engine.js?v=124"></script>
+<script src="../js/ai.js?v=124"></script>
+<script src="js/casino3d.js?v=124"></script>
+<script src="../js/net.js?v=124"></script>
+<script src="../js/app.js?v=124"></script>
+</body>
+</html>
