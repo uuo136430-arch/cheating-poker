@@ -871,12 +871,12 @@
       // 不按牌位取数, 不在此列 (见 R8h3/R6al)。
       for (const p of this.players) {
         for (const it of p.intel)
-          if ((it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && it.targetId === pid && it.slot === slot) it.stale = true;
+          if ((it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && (it.realId || it.targetId) === pid && it.slot === slot) it.stale = true;
         // 猎杀修复 (通宵第五轮 R5o/R5p/R5u): 与 _staleDeckIntel 同理 — 梦境干扰延迟中的听声/
         // 记号眼情报暂存在 p.delayedIntel 里, 原先漏标, 送达时仍显示新鲜 (被听/被看的牌位已被换走)。
         for (const d of (p.delayedIntel || [])) {
           const it = d.item;
-          if (it && (it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && it.targetId === pid && it.slot === slot) it.stale = true;
+          if (it && (it.kind === 'listen' || it.kind === 'markeye' || it.kind === 'pierce') && (it.realId || it.targetId) === pid && it.slot === slot) it.stale = true;
         }
       }
     }
@@ -1132,18 +1132,18 @@
         // v1.24 审计修复 (#6 反间之计): 不再回「一无所获」 (那是侦查技能不存在的自然
         // 结果, 等于自曝被反制), 改发一份形态与真结果无异的假情报 (取材与替身娃娃同口径)
         const fakeRank = this._fakeRankFor(p, c.rank);
-        this._giveIntel(p, { kind: 'listen', targetId: shownT.id, slot: slot, rank: fakeRank, street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'listen', targetId: shownT.id, realId: t.id, slot: slot, rank: fakeRank, street: this.street, stale: false }, null,
           '你用「听声辨点」得知: ' + shownT.name + ' 的一张底牌点数是 ' + rankStr(fakeRank) + '(花色未知)');
         return;
       }
       if (this._decoyIntercept(t)) {
         // 假情报: 与真点数不同的假点数 (取材排除侦查者已知牌); 日志与真结果逐字同构
         const fakeRank = this._fakeRankFor(p, c.rank);
-        this._giveIntel(p, { kind: 'listen', targetId: shownT.id, slot: slot, rank: fakeRank, street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'listen', targetId: shownT.id, realId: t.id, slot: slot, rank: fakeRank, street: this.street, stale: false }, null,
           '你用「听声辨点」得知: ' + shownT.name + ' 的一张底牌点数是 ' + rankStr(fakeRank) + '(花色未知)');
         return;
       }
-      this._giveIntel(p, { kind: 'listen', targetId: shownT.id, slot: slot, rank: c.rank, street: this.street, stale: false }, null,
+      this._giveIntel(p, { kind: 'listen', targetId: shownT.id, realId: t.id, slot: slot, rank: c.rank, street: this.street, stale: false }, null,
         '你用「听声辨点」得知: ' + shownT.name + ' 的一张底牌点数是 ' + rankStr(c.rank) + '(花色未知)');
       // 2026-12-05 用户口径 (取代 v0.2/v0.3/v0.4 的「被侦查立刻收到含技能名提示」旧设计):
       // 情报类技能暗中进行, 目标默认不收到任何通知/日志/特效; 只有目标本街提交了
@@ -1201,18 +1201,18 @@
       if (this._counterintelIntercept(t, pid)) {
         // v1.24 #6 反间之计: 改发形态合格的假情报 (与替身娃娃同口径), 不再回「一无所获」
         const fakeSuit = this._fakeSuitFor(p, c.suit);
-        this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, slot: slot, suit: fakeSuit, street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, realId: t.id, slot: slot, suit: fakeSuit, street: this.street, stale: false }, null,
           '你用「记号眼」得知: ' + shownT.name + ' 的一张底牌花色是 ' + SUIT_CN[fakeSuit] + '(点数未知)');
         return;
       }
       if (this._decoyIntercept(t)) {
         const fakeSuit = this._fakeSuitFor(p, c.suit);
-        this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, slot: slot, suit: fakeSuit, street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, realId: t.id, slot: slot, suit: fakeSuit, street: this.street, stale: false }, null,
           '你用「记号眼」得知: ' + shownT.name + ' 的一张底牌花色是 ' + SUIT_CN[fakeSuit] + '(点数未知)');
         return;
       }
       // 记号眼无声无息: 被看者不收到任何提示 (2026-12-05 起全部情报类技能统一此口径); 千术预警仍会按其自身规则报警
-      this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, slot: slot, suit: c.suit, street: this.street, stale: false }, null,
+      this._giveIntel(p, { kind: 'markeye', targetId: shownT.id, realId: t.id, slot: slot, suit: c.suit, street: this.street, stale: false }, null,
         '你用「记号眼」得知: ' + shownT.name + ' 的一张底牌花色是 ' + SUIT_CN[c.suit] + '(点数未知)');
       this._triggerWarning(t, pid, 'markeye');
     }
@@ -1537,7 +1537,7 @@
       if (this._counterintelIntercept(t, pid)) {
         // v1.24 #6 反间之计: 改发形态合格的假牌面 (取材排除侦查者已知牌), 不再回「一无所获」
         const fake = this._fakeFaceFor(p, c);
-        this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, slot: slot, rank: fake.rank, suit: fake.suit, card: rankStr(fake.rank) + SUIT_CN[fake.suit], street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, realId: t.id, slot: slot, rank: fake.rank, suit: fake.suit, card: rankStr(fake.rank) + SUIT_CN[fake.suit], street: this.street, stale: false }, null,
           '你用「一眼穿心」看穿 ' + shownT.name + ' 的大牌: ' + rankStr(fake.rank) + SUIT_CN[fake.suit]);
         return;
       }
@@ -1545,12 +1545,12 @@
         // v1.24 #5 替身娃娃假情报: 假牌面从侦查者无从验证的牌里取 (旧实现全随机生成,
         // 约一成概率正好是侦查者已知的牌、撞车即当场证伪); 文案与真结果逐字同构
         const fake = this._fakeFaceFor(p, c);
-        this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, slot: slot, rank: fake.rank, suit: fake.suit, card: rankStr(fake.rank) + SUIT_CN[fake.suit], street: this.street, stale: false }, null,
+        this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, realId: t.id, slot: slot, rank: fake.rank, suit: fake.suit, card: rankStr(fake.rank) + SUIT_CN[fake.suit], street: this.street, stale: false }, null,
           '你用「一眼穿心」看穿 ' + shownT.name + ' 的大牌: ' + rankStr(fake.rank) + SUIT_CN[fake.suit]);
         return;
       }
       // 真假如梦对穿心天然无效: 穿心按大小取牌、不按牌位取数, 不在造假范围内 (全是真数据, 技能描述口径)
-      this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, slot: slot, rank: c.rank, suit: c.suit, card: cardStr(c), street: this.street, stale: false },
+      this._giveIntel(p, { kind: 'pierce', targetId: shownT.id, realId: t.id, slot: slot, rank: c.rank, suit: c.suit, card: cardStr(c), street: this.street, stale: false },
         { uid: c.uid, cardId: c.id },
         '你用「一眼穿心」看穿 ' + shownT.name + ' 的大牌: ' + cardStr(c));
       this._triggerWarning(t, pid, 'pierce');
@@ -2377,7 +2377,7 @@
           callAmount: this.callAmount(forId),
           minRaiseTo: this.minRaiseTo(),
           canAct: this.phase === 'betting' && this.currentActorId === forId,
-          intel: me.intel.map(it => ({ ...it })),
+          intel: me.intel.map(it => { const c = { ...it }; delete c.realId; return c; }),
           // v1.8: pendingChoice 供 HUD 渲染将计就计二选一; skills 带 sealed 标记供技能窗置灰
           pendingChoice: me.pendingChoice ? { type: me.pendingChoice.type } : null,
           // v1.21: pendingReveal 供 HUD 渲染枪口逼牌自选亮牌; noRaise 供 HUD 禁用加注控件
