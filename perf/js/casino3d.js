@@ -2242,7 +2242,7 @@
       var chain = Promise.resolve();
       for (var k = 2; k <= n; k++) {
         (function (src) { chain = chain.then(function () { return loadScriptTag(src); }); })(
-          firstSrc.replace(/\.js$/, '-' + (k <= 26 ? String.fromCharCode(96 + k) : 'a' + String.fromCharCode(96 + k - 26)) + '.js')); // SAMPLE3-KTX2: XL 分包续编 (-aa..), 与 tools/pack_glb_b64_xl.js 同方案
+          firstSrc.replace(/\.js(\?.*)?$/, '-' + (k <= 26 ? String.fromCharCode(96 + k) : 'a' + String.fromCharCode(96 + k - 26)) + '.js$1')); // SAMPLE3-KTX2: XL 分包续编 (-aa..), 与 tools/pack_glb_b64_xl.js 同方案
       }
       return chain;
     });
@@ -4304,6 +4304,62 @@
   var envState = 'idle'; // idle | loading | ready | failed
   var envMode = false;
   var envGroup = null, envParsed = null, envTriCount = 0;
+  /* P3 分区渲染 (2026-12-23 候选): env GLB 离线拆成 区x材质 碎片 (节点名 __Z-X 后缀),
+   * 运行时按区建 Group 整区开关; 判据=相机在区内(包围盒+0.6m) 或 区包围盒与视锥相交,
+   * 开区零延迟、关区迟滞 0.75s; Z-G (巨型三角面) 常驻; 焦点桌所在区对局模式强制常开。
+   * 旧 GLB (无后缀) 时 kmZones 为空、行为与现状完全一致。 */
+  var kmZones = null; // {name:{group,box,offSince}} | null
+  var kmZoneFrustum = null, kmZoneMat = null;
+  function kmBuildZones() {
+    var kids = envGroup.children.slice(), groups = {}, any = false;
+    kids.forEach(function (o) {
+      var m = /__(Z-[A-Z][0-9]?)$/.exec(o.name || '');
+      var zn = m ? m[1] : 'Z-G';
+      if (m) any = true;
+      if (!groups[zn]) { groups[zn] = new THREE.Group(); groups[zn].name = 'kmZone_' + zn; envGroup.add(groups[zn]); }
+      groups[zn].add(o); // 网格无变换, 重挂载不改变世界坐标
+    });
+    if (!any) { kmZones = null; return; }
+    kmZones = {};
+    Object.keys(groups).forEach(function (zn) {
+      var box = new THREE.Box3().setFromObject(groups[zn]);
+      box.expandByScalar(0.6); // 重叠缓冲 (设计 §5.3)
+      kmZones[zn] = { group: groups[zn], box: box, offSince: -1 };
+    });
+    kmZoneFrustum = new THREE.Frustum(); kmZoneMat = new THREE.Matrix4();
+    if (window.console) console.log('[P3Zone] 分区就绪: ' + Object.keys(kmZones).join(','));
+  }
+  function kmZoneOfPoint(x, z) {
+    if (x <= 0.42) return z >= 2.0 ? 'Z-S' : (z >= -3.2 ? 'Z-M' : 'Z-N');
+    if (z < -7.0) return 'Z-K';
+    return z >= 2.0 ? 'Z-C1' : (z >= -3.2 ? 'Z-C2' : 'Z-C3');
+  }
+  function kmZoneUpdate(now) {
+    if (!kmZones || !camera) return;
+    camera.updateMatrixWorld();
+    kmZoneMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    kmZoneFrustum.setFromProjectionMatrix(kmZoneMat);
+    var focusZone = null;
+    if (mode === 'table' && focusTable && tables[focusTable]) {
+      var c = tables[focusTable].center; focusZone = kmZoneOfPoint(c.x, c.z);
+    }
+    Object.keys(kmZones).forEach(function (zn) {
+      var Z = kmZones[zn];
+      if (zn === 'Z-G' || zn === focusZone) { Z.group.visible = true; Z.offSince = -1; return; }
+      var want = Z.box.containsPoint(camera.position) || kmZoneFrustum.intersectsBox(Z.box);
+      if (want) { Z.group.visible = true; Z.offSince = -1; }
+      else if (Z.group.visible) {
+        if (Z.offSince < 0) Z.offSince = now;
+        else if (now - Z.offSince > 0.75) { Z.group.visible = false; Z.offSince = -1; }
+      }
+    });
+  }
+  function kmZoneState() {
+    if (!kmZones) return null;
+    var s = {};
+    Object.keys(kmZones).forEach(function (zn) { s[zn] = kmZones[zn].group.visible; });
+    return s;
+  }
   var kmPropsReady = false, kmAttachDone = false;
   var procSnapshot = null; // init 末尾捕获的程序化世界 (scene.children 快照)
   var lobbyBounds = { x0: -14, x1: 14, z0: -10, z1: 13 }; // 大厅漫游钳制 (全景接管后换成新房间内界)
@@ -4325,7 +4381,7 @@
     if (typeof window === 'undefined' || typeof document === 'undefined') { envState = 'failed'; return; }
     envState = 'loading';
     loadScriptTag('../js/gltf-loader.js').then(function () {
-      return loadB64Parts('js/komorebi-env-data.js', 'KOMOREBI_ENV_PARTS');
+      return loadB64Parts('js/komorebi-env-data.js?v=zone1', 'KOMOREBI_ENV_PARTS'); // P3分区测试包: 防缓存混包
     }).then(function () {
       if (!window.KOMOREBI_ENV_B64 || !THREE.GLTFLoader) throw new Error('komorebi env data missing');
       return new Promise(function (res, rej) { makeEnvGLTFLoader().parse(b64ToArrayBuffer(window.KOMOREBI_ENV_B64), '', res, rej); });
@@ -4481,6 +4537,7 @@
     if (scene.fog) { scene.fog.near = 16; scene.fog.far = 48; }
     lobbyBounds = { x0: -4.6, x1: 3.3, z0: -8.7, z1: 7.9 };
     if (mode === 'lobby' && avatar) { avatar.position.set(1.6, 0, 7.4); avatar.userData.target = null; yaw = 0.9; }
+    kmBuildZones(); // P3 分区: 拾取标记/灯光就绪后按区重挂载 (traverse 类逻辑此前已完成)
     if (window.console) console.log('[KomorebiEnv] 全景接管完成: 环境三角面 ~' + envTriCount);
   }
 
@@ -4752,6 +4809,7 @@
     var dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
     lodClock += dt; // 线三第四轮: 远桌 LOD 每 0.25s 评估一次 (6 个登记组、约 200 件, 成本可忽略)
     if (lodClock > 0.25) { lodClock = 0; updateLOD(); }
+    kmZoneUpdate(t); // P3 分区整区开关 (每帧 7 次包围盒求交)
     /* 自适应画质阶梯: 逻辑见 perfLadderTick (PERF-R1b 迁入)。
      * A/B/D/E 自适应走原阶梯 (90 帧/>27 降/<18 连满 6 窗升/6s 冷却/硬底 1.5, 与 pilot 同义);
      * C/F 自适应走新阶梯 (60 帧/未钳制帧时/>24 降/<20 升/硬底 1.0/环境跳阴影档,
@@ -5023,7 +5081,7 @@
       triangles: perfLastInfo.triangles,
       drawCalls: perfLastInfo.calls,
       kmState: kmState,
-      envState: envState, envMode: envMode, envTris: envTriCount,
+      envState: envState, envMode: envMode, envTris: envTriCount, zones: kmZoneState(),
       kmTables: Object.keys(tables).filter(function (id) { return tables[id].rt.km; }).map(function (id) {
         var inst = tables[id].rt.km;
         return { id: id, km: inst.kmId, seats: inst.seats, scale: +inst.scale.toFixed(2), seatMap: inst.seatMap || null, instMeshes: inst.instMeshes.length, instUnsupported: !!inst.instUnsupported };
