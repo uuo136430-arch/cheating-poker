@@ -792,7 +792,7 @@
       var allinTo = (meP2 ? meP2.streetBet : 0) + me.chips; // 全下到的总注额 (筹码), 文案按 BB 显示
       // v1.21 以柔克刚: 本街被压制时不渲染加注控件 (引擎同口径拒绝 raise/超额全下), 只留过牌/跟注/弃牌
       var raiseCtl = me.noRaise
-        ? '<span class="small">🚫 本街被「以柔克刚」压制: 不能加注</span>'
+        ? '<span class="small">🚫 本街不能加注（只能过牌、跟注或弃牌）</span>'
         : '<input type="number" id="raiseAmt" value="' + bbNum(me.minRaiseTo) + '" min="' + bbNum(me.minRaiseTo) + '" step="0.5" style="width:100px"> BB' +
           '<button id="btnRaise">加注到</button><button id="btnAllin">全下(' + fmtBB(allinTo) + ')</button>';
       // v1.21 赶尽杀绝: 本街被公开禁止弃牌时不渲染弃牌按钮 (引擎同口径拒绝 fold), 只留跟注/让牌/加注
