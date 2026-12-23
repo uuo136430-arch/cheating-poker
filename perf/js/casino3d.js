@@ -886,7 +886,9 @@
   }
   function perfExportData() {
     var d = perfState();
-    d.tool = 'tanpai-perf-r1'; d.version = 'v1.24-perf';
+    d.tool = 'tanpai-perf-r1'; d.version = 'v1.24-perf-zone2'; // 分区紧包围盒修复版 (标题同步)
+    d.zones = kmZoneState(); // 顶层直达, 免得只埋在 debugState 里被漏读
+    d.scene = { mode: mode, focusTable: focusTable }; // 导出时刻场景 (configHistory 只是配置变更时快照)
     d.ts = new Date().toISOString();
     d.url = (typeof location !== 'undefined') ? location.href : '';
     d.note = '无头 SwiftShader 帧时不代表真机帧率; 帧率数字仅作功能验证, 不得作为真机结果引用。';
@@ -4310,19 +4312,46 @@
    * 旧 GLB (无后缀) 时 kmZones 为空、行为与现状完全一致。 */
   var kmZones = null; // {name:{group,box,offSince}} | null
   var kmZoneFrustum = null, kmZoneMat = null;
+  /* 紧包围盒: 分区碎片共享源网格整套 POSITION accessor (只重分索引), Three r128 的
+   * computeBoundingBox/Sphere 按全部顶点算、不看 index, 直接用会让每个碎片的包围球
+   * 等于源网格全幅 — 逐网格视锥剔除与整区开关双双失效 (2026-12-23 真机实证:
+   * 坐下 zones 全开、三角面 103 万未降)。故按 index 实际用到的顶点重算紧盒/紧球。 */
+  function kmTightBox(o) {
+    var g = o.geometry, pos = g && g.attributes && g.attributes.position, idx = g && g.index;
+    if (!pos) return null;
+    var box = new THREE.Box3(), v = new THREE.Vector3(), seen = {};
+    var n = idx ? idx.count : pos.count;
+    for (var i = 0; i < n; i++) {
+      var vi = idx ? idx.getX(i) : i;
+      if (seen[vi]) continue;
+      seen[vi] = 1;
+      v.fromBufferAttribute(pos, vi);
+      box.expandByPoint(v);
+    }
+    return box.isEmpty() ? null : box;
+  }
   function kmBuildZones() {
-    var kids = envGroup.children.slice(), groups = {}, any = false;
+    var kids = envGroup.children.slice(), groups = {}, any = false, tight = {};
     kids.forEach(function (o) {
       var m = /__(Z-[A-Z][0-9]?)$/.exec(o.name || '');
       var zn = m ? m[1] : 'Z-G';
       if (m) any = true;
       if (!groups[zn]) { groups[zn] = new THREE.Group(); groups[zn].name = 'kmZone_' + zn; envGroup.add(groups[zn]); }
       groups[zn].add(o); // 网格无变换, 重挂载不改变世界坐标
+      if (o.isMesh && o.geometry) {
+        var tb = kmTightBox(o);
+        if (tb) {
+          o.geometry = o.geometry.clone(); // 属性仍共享, 只为独占 boundingBox/Sphere 字段
+          o.geometry.boundingBox = tb.clone();
+          o.geometry.boundingSphere = tb.getBoundingSphere(new THREE.Sphere());
+          if (!tight[zn]) tight[zn] = tb.clone(); else tight[zn].union(tb);
+        }
+      }
     });
     if (!any) { kmZones = null; return; }
     kmZones = {};
     Object.keys(groups).forEach(function (zn) {
-      var box = new THREE.Box3().setFromObject(groups[zn]);
+      var box = tight[zn] ? tight[zn].clone() : new THREE.Box3().setFromObject(groups[zn]);
       box.expandByScalar(0.6); // 重叠缓冲 (设计 §5.3)
       kmZones[zn] = { group: groups[zn], box: box, offSince: -1 };
     });
