@@ -62,17 +62,40 @@
   }
   /* 统一渲染入口: 真人手动、联机同步、AI 情绪都走这里 (同一渲染路径)。
      3D 里渲染到该玩家化身 (换脸+头顶气泡); 本人第一人称无化身, 只走 HUD 反馈。 */
+  function clearTablePresentation() {
+    // 表情、日志与上局可见牌均属于当前入座会话，不跨桌保留。
+    Object.keys(emoteTimers).forEach(function (id) { clearTimeout(emoteTimers[id]); });
+    emoteTimers = {}; emoteState = {}; myLastEmoteAt = 0;
+    aiEmoteScan = { hand: -1, logCount: 0, counts: {}, lastAt: {}, resultDone: false };
+    if (driveTimer) { clearTimeout(driveTimer); driveTimer = null; }
+    lastView = null;
+    fxState = { hand: -1, logCount: 0 };
+    ['boardCards', 'opponents', 'myCards', 'myInfo', 'logList', 'waitInfo'].forEach(function (id) { $(id).innerHTML = ''; });
+    $('streetInfo').textContent = '等待开始';
+    $('potInfo').textContent = '';
+    $('intelList').textContent = '暂无情报';
+    $('phasePanel').innerHTML = '<h4>等待开始</h4>';
+    $('resultBanner').textContent = '';
+    $('resultBanner').classList.add('hidden');
+    var fx = $('myEmoteFx');
+    if (fx) { fx.innerHTML = ''; fx.classList.add('hidden'); }
+  }
   function showEmoteFx(playerId, emoteId) {
-    if (!playerId || !EMOTE_IDS[emoteId]) return;
+    if (!playerId || !EMOTE_IDS[emoteId] || !myTable || !lastView ||
+        $('tableView').classList.contains('hidden') ||
+        !lastView.players.some(function (p) { return p.id === playerId; })) return;
     var now = Date.now();
     var prev = emoteState[playerId];
     if (prev && now - prev.at < 1000) return; // 同一玩家 1 秒内重复触发直接丢弃 (防刷屏)
     emoteState[playerId] = { emote: emoteId, at: now, until: now + EMOTE_MS };
     if (emoteTimers[playerId]) clearTimeout(emoteTimers[playerId]);
-    emoteTimers[playerId] = setTimeout(function () {
+    var timer = setTimeout(function () {
+      if (emoteTimers[playerId] !== timer) return; // 离桌或被新表情替代的回调不再生效
+      delete emoteTimers[playerId];
       delete emoteState[playerId];
-      if (lastView) renderGame(lastView);
+      if (lastView && myTable && !$('tableView').classList.contains('hidden')) renderGame(lastView);
     }, EMOTE_MS + 60);
+    emoteTimers[playerId] = timer;
     if (threeOK && window.Casino3D && Casino3D.showEmote && myTable && lastView) {
       var slot = lastView.players.findIndex(function (p) { return p.id === playerId; });
       if (slot >= 0) { try { Casino3D.showEmote(myTable.id, slot, emoteId); } catch (err) {} }
@@ -460,12 +483,16 @@
     return ok;
   }
   function myAction(kind, payload) {
+    if (kind === 'bet') betPanelSignature = null; // 已提交，不把输入沿用到后续行动
     if (mode === 'guest') { guest && guest.send({ type: 'action', kind: kind, payload: payload }); return; }
     applyAction(S ? S.humanId : null, kind, payload);
   }
 
   /* ================= 牌桌视图 ================= */
   function enterTableView() {
+    clearTablePresentation();
+    betPanelSignature = null;
+    skillPanelSignature = null; // 新座席/会话不得沿用上局未提交选项
     $('lobbyView').classList.add('hidden');
     $('tableView').classList.remove('hidden');
     // 大厅元素(摇杆/大厅操作提示)只属于大厅: 入座后隐藏, 离桌恢复 (画布会被搬进牌桌区, 必须显式处理)
@@ -489,6 +516,8 @@
     if (mode !== 'guest') renderGame();
   }
   $('btnLeave').onclick = function () {
+    betPanelSignature = null;
+    skillPanelSignature = null;
     if (S && S.engine && S.engine.phase !== 'complete' && S.engine.phase !== 'idle') {
       // 中途离桌 = 当前手弃牌
       var me = S.engine.player(S.humanId);
@@ -498,6 +527,7 @@
     if (host) { host.destroy(); host = null; }
     if (guest) { guest.destroy(); guest = null; }
     S = null; mode = 'solo'; myTable = null; hostOccupants = {}; guestLobby = null;
+    clearTablePresentation();
     $('connStatus').textContent = '单人模式';
     $('roomCodeBox').classList.add('hidden');
     // 3D 画布搬回大厅
@@ -529,6 +559,7 @@
     return '<div class="card' + (red ? ' red' : '') + '"><span>' + rank + '</span><span>' + suit + '</span></div>';
   }
   function renderGame(view) {
+    if (!myTable || $('tableView').classList.contains('hidden')) return;
     if (!view) {
       if (mode === 'guest') { view = lastView; if (!view) return; }
       else if (S) view = S.engine.getView(S.humanId);
@@ -672,11 +703,15 @@
   }
 
   /* ================= 阶段面板(技能/下注) ================= */
+  var skillPanelSignature = null;
+  var betPanelSignature = null;
   function renderPhasePanel(view, myId) {
     var panel = $('phasePanel');
     var me = view.me;
-    if (!me) { panel.innerHTML = ''; return; }
+    if (!me) { betPanelSignature = null; skillPanelSignature = null; panel.innerHTML = ''; return; }
     var myTurnWaiting = view.awaiting.includes(myId);
+    if (view.phase !== 'skill' || !myTurnWaiting) skillPanelSignature = null;
+    if (view.phase !== 'betting' || !me.canAct || me.pendingReveal || me.pendingChoice || me.noRaise) betPanelSignature = null;
     if (view.phase === 'skill') {
       if (!myTurnWaiting) { panel.innerHTML = '<h4>技能提交</h4><p class="small">已提交,等待统一结算…</p>'; return; }
       // v1.18 规则简化: 防御技能与主动技能并列在同一技能面板里二选一 (无独立防御阶段);
@@ -699,8 +734,35 @@
         html += '<div class="skillRow"><b>' + s.name + '</b>' + (s.kind === 'defense' ? ' <span class="desc">(防御)</span>' : '') + '<div class="desc">' + s.desc + '(每手限用 1 次)</div><div class="skillParams" id="sp-' + s.key + '">' + params + '<button class="primary" data-use="' + s.key + '">发动</button></div></div>';
       });
       html += '<button id="btnSkillPass">本阶段不使用技能</button></div>';
+      // 其他座位秘密提交只改变 awaiting，不应重建自己的未提交表单。
+      // 只在同一会话/手/街、可用控件及公开目标角色完全一致时复用原节点。
+      var signature = JSON.stringify([mode, myTable && myTable.id, myId, view.handIndex, view.street,
+        opps.map(function (p) { return [p.id, p.role]; }), html]);
+      if (skillPanelSignature === signature && panel.querySelector('#btnSkillPass')) return;
+      skillPanelSignature = signature;
       panel.innerHTML = html;
+      panel.scrollTop = 0;
       document.querySelectorAll('[data-use]').forEach(function (b) { b.onclick = function () { submitSkillFromPanel(b.dataset.use); }; });
+      // 公共角色决定封印技能列表；只联动封印行，不读取对手的私有已用状态。
+      var sealParams = $('sp-seal');
+      if (sealParams) {
+        var sealTarget = sealParams.querySelector('[id="p-target"]');
+        var sealSkill = sealParams.querySelector('[id="p-sealskill"]');
+        var sealButton = sealParams.querySelector('[data-use="seal"]');
+        var syncSealTarget = function () {
+          var target = opps.find(function (p) { return p.id === sealTarget.value; });
+          var previous = sealSkill.value;
+          sealSkill.innerHTML = sealSkillOptions(target);
+          var opts = Array.prototype.slice.call(sealSkill.options);
+          var chosen = opts.find(function (o) { return o.value === previous && !o.disabled; })
+            || opts.find(function (o) { return !o.disabled; });
+          if (chosen) sealSkill.value = chosen.value;
+          sealSkill.disabled = !chosen;
+          sealButton.disabled = !chosen;
+        };
+        sealTarget.onchange = syncSealTarget;
+        syncSealTarget();
+      }
       $('btnSkillPass').onclick = function () { myAction('skill', null); };
       return;
     }
@@ -740,6 +802,13 @@
         (call === 0 ? '<button class="primary" id="btnCheck">让牌</button>' : '<button class="primary" id="btnCall">跟注 ' + fmtBB(call) + '</button>') +
         raiseCtl + '</div>' +
         '<p class="small">跟注额 ' + fmtBB(call) + ',最小加注到 ' + fmtBB(me.minRaiseTo) + ';加注输入框单位为 BB(步进 0.5 BB)</p>';
+      // 表情出现/消失或重复视图不应覆盖尚未提交的下注金额。
+      // 可行动、手/街/行动人及公开下注边界相同才复用，其他情况重建。
+      var betSignature = !me.noRaise ? JSON.stringify([mode, myTable && myTable.id, myId,
+        view.handIndex, view.street, view.actorId, curBB(), view.currentBet, call, me.minRaiseTo,
+        allinTo, me.chips, meP2 && meP2.streetBet, html2]) : null;
+      if (betSignature && betPanelSignature === betSignature && panel.querySelector('#raiseAmt')) return;
+      betPanelSignature = betSignature;
       panel.innerHTML = html2;
       var fb = $('btnFold'); if (fb) fb.onclick = function () { myAction('bet', { type: 'fold' }); };
       var ck = $('btnCheck'); if (ck) ck.onclick = function () { myAction('bet', { type: 'check' }); };
@@ -753,6 +822,14 @@
     }
     if (view.phase === 'complete') { panel.innerHTML = '<h4>本手结束</h4><p class="small">' + esc(view.result ? view.result.message : '') + '</p>'; return; }
     panel.innerHTML = '<h4>等待开始</h4><p class="small">点上方「开始对局」发牌</p>';
+  }
+  function sealSkillOptions(target) {
+    if (!target || !E.ROLES[target.role]) return '';
+    return E.ROLES[target.role].skills.map(function (k) {
+      var skill = E.SKILLS[k];
+      return '<option value="' + k + '"' + (skill.kind === 'passive' ? ' disabled' : '') + '>' + skill.name +
+        (skill.kind === 'defense' ? '(防御)' : (skill.kind === 'passive' ? '(被动·不可封)' : '')) + '</option>';
+    }).join('');
   }
   function skillParamsHtml(key, opps, view) {
     var slotSel = function (id) { return '<select id="' + id + '"><option value="0">底牌1</option><option value="1">底牌2</option></select>'; };
@@ -772,9 +849,7 @@
     }
     if (key === 'deathstare') return '目标 ' + tgtSel('p-target') + ' <span class="small">(公开宣布)</span>';
     if (key === 'seal') {
-      var first = opps[0];
-      var skOpts = first ? E.ROLES[first.role].skills.map(function (k) { return '<option value="' + k + '">' + E.SKILLS[k].name + (E.SKILLS[k].kind === 'defense' ? '(防御)' : (E.SKILLS[k].kind === 'passive' ? '(被动·不可封)' : '')) + '</option>'; }).join('') : '';
-      return '目标 ' + tgtSel('p-target') + ' 封印其技能 <select id="p-sealskill">' + skOpts + '</select> <span class="small">(公开; 换目标后请按对方角色重选技能)</span>';
+      return '目标 ' + tgtSel('p-target') + ' 封印其技能 <select id="p-sealskill">' + sealSkillOptions(opps[0]) + '</select> <span class="small">(公开; 更换目标自动更新角色技能，实际是否可封由结算判定)</span>';
     }
     if (key === 'boardswap') {
       var b = (view && view.board) || [];
@@ -825,7 +900,8 @@
     return '<span class="small">无参数</span>';
   }
   function submitSkillFromPanel(key) {
-    var v = function (id) { var el = $(id); return el ? el.value : null; };
+    var params = $('sp-' + key);
+    var v = function (id) { var el = params && params.querySelector('[id="' + id + '"]'); return el ? el.value : null; };
     var skill = { type: key };
     if (key === 'listen' || key === 'markeye') { skill.targetId = v('p-target'); skill.slot = +v('p-slot'); }
     if (key === 'observe' || key === 'dreamfog' || key === 'deathstare' || key === 'hypnosis') { skill.targetId = v('p-target'); }
